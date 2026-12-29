@@ -5,6 +5,9 @@ tools: Bash, Grep, Glob, Read, Write, WebSearch, WebFetch, SendMessage, mcp__dev
 model: inherit
 effort: xhigh
 memory: project
+disallowedTools:
+  - Edit
+  - NotebookEdit
 last-verified: 2026-08-05
 ---
 

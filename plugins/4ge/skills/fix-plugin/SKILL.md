@@ -17,7 +17,7 @@ Dispatch on `sonnet-execute` for plugin domain work.
 ## Workflow
 
 1. `memory_search` for domain context (2-4 word query)
-2. Vocabulary doc is pre-loaded via CONTEXT_MAP injection (only when dispatched as sonnet-execute; otherwise Read the doc first)
+2. Read the vocabulary doc before the first edit; nothing pre-loads it (the SubagentStart CONTEXT_MAP has been empty since DFE ADV-12, 2026-10-24), and the Phase B ref-doc-gate denies an edit made before that Read, naming the missing doc
 3. Grep/Glob for affected files per vocabulary doc enforce_paths
 4. Implement following patterns from vocabulary doc
 5. Run tests if applicable
@@ -28,7 +28,7 @@ Dispatch on `sonnet-execute` for plugin domain work.
 
 - Three distinct config files: .4ge/config.json (runtime), .4ge-wizard.json (wizard), .4ge-config.json (economy)
 - Never modify .4ge-wizard.json (wizard domain -- use fix-wizard skill)
-- Protected hooks (guard-git-scope, guard-dns-exfil, enforce-approved-agents, file-content-secret-guard) cannot be disabled (config ids use underscores, plugins/4ge/lib/security-constants.cjs)
+- Runtime config still classifies guard-git-scope, guard-dns-exfil, enforce-approved-agents and file-content-secret-guard as protected (config ids use underscores; `plugins/4ge/lib/security-constants.cjs`). Separately, the public plugin's `Agent|Task` agent gate is optional and off by default unless top-level `.4ge/config.json` sets `enforceApprovedAgents: true` (operator ruling `S759.lead-fa22e0c0.2`).
 - config-compiler.cjs is NOT a compiler -- it analyzes hook trigger frequency
 
 ## Handoff

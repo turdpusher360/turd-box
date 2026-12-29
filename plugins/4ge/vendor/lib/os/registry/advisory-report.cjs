@@ -50,7 +50,7 @@ function publicAdvisoryReport(result) {
 }
 
 function projectAdvisoryReport(stdout) {
-  const invalid = { ok: false, detail: 'invalid advisory report — coverage unknown' };
+  const invalid = { ok: false, timedOut: false, metric: 'invalid advisory report', detail: 'invalid advisory report — coverage unknown' };
   if (typeof stdout !== 'string' || stdout.length > 128 * 1024) return invalid;
   let r;
   try { r = JSON.parse(stdout); } catch { return invalid; }
@@ -76,6 +76,16 @@ function projectAdvisoryReport(stdout) {
   const stale = r.gates.filter((g) => g.status === 'stale').length;
   const red = r.gates.filter((g) => g.status === 'red').length;
   const evaluated = r.expected - stale;
+  const timedOut = r.expected > 0 && red === 0 && stale > 0
+    && r.gates.filter((g) => g.status === 'stale').every((g) => g.reason === 'timeout');
+  let metric = `${evaluated}/${r.expected} gates clean`;
+  if (red > 0) {
+    metric = `${red} gate${red === 1 ? '' : 's'} red (${evaluated}/${r.expected} checked${stale > 0 ? `, ${stale} stale` : ''})`;
+  } else if (timedOut) {
+    metric = `${stale}/${r.expected} gate${stale === 1 ? '' : 's'} timed out`;
+  } else if (stale > 0) {
+    metric = `${stale}/${r.expected} gate${stale === 1 ? '' : 's'} stale`;
+  }
   const lines = [`advisory-watch: coverage ${evaluated}/${r.expected}; ${red} red; ${stale} STALE`];
   for (const g of r.gates) {
     if (g.status === 'ok') continue;
@@ -86,7 +96,7 @@ function projectAdvisoryReport(stdout) {
       (g.moreOffenders ? ` (+${g.moreOffenders} more)` : '') +
       (hasOverflow(g) ? ` [full advisory set sha256:${g.advisorySetSha256}]` : ''));
   }
-  return { ok: r.expected > 0 && stale === 0 && red === 0, detail: lines.join('\n    ') };
+  return { ok: r.expected > 0 && stale === 0 && red === 0, timedOut, metric, detail: lines.join('\n    ') };
 }
 
 module.exports = { SCHEMA, STALE_REASONS, publicAdvisoryReport, projectAdvisoryReport };

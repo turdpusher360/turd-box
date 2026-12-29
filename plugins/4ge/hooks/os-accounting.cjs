@@ -14,8 +14,8 @@
  * Gate: cost-tracking (lib/os/config/gates.json)
  * Exit: 0 always (PostToolUse is warn-only)
  *
- * PERF: require() and gate check hoisted to module scope (paid once per process).
- *       Per-call path is fs reads/writes only. Target: <100ms per invocation.
+ * PERF: Gate check runs once per process; the redactor loads only when needed.
+ *       Target: <100ms per invocation.
  */
 'use strict';
 
@@ -33,17 +33,38 @@ function safeNum(val) {
 }
 
 function sanitizeAgentId(aid) {
-  return (aid || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const id = typeof aid === 'string' ? aid : '';
+  return (id || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 function classifyCaller(input) {
-  if (!input.agent_id) {
+  const id = input.agent_id;
+  if (id == null || id === '') {
     return { type: 'main', id: 'main', name: 'lead' };
   }
-  if (input.agent_type === 'in_process_teammate') {
-    return { type: 'teammate', id: input.agent_id, name: input.agent_id };
+  if (typeof id !== 'string') return null;
+  const agentType = typeof input.agent_type === 'string' ? input.agent_type : '';
+  if (agentType === 'in_process_teammate') {
+    return { type: 'teammate', id, name: id };
   }
-  return { type: 'subagent', id: input.agent_id, name: input.agent_type || 'unknown' };
+  return { type: 'subagent', id, name: agentType || 'unknown' };
+}
+
+function stringLength(value) {
+  return typeof value === 'string' ? value.length : 0;
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function serverToolCounters(value) {
+  if (!isRecord(value)) return null;
+  const counters = Object.entries(value)
+    .filter(([name, count]) => /^[a-z0-9_]{1,64}$/i.test(name)
+      && (count === null || Number.isFinite(count))
+      && storedText(name, 64) === name);
+  return Object.fromEntries(counters);
 }
 
 function estimateTokens(toolName, toolInput, toolResponse) {
@@ -57,15 +78,15 @@ function estimateTokens(toolName, toolInput, toolResponse) {
     return { est_tokens: 500, cache_hit: false };
   }
   if (toolName === 'Edit') {
-    const oldLen = ((toolInput && toolInput.old_string) || '').length;
-    const newLen = ((toolInput && toolInput.new_string) || '').length;
+    const oldLen = stringLength(toolInput && toolInput.old_string);
+    const newLen = stringLength(toolInput && toolInput.new_string);
     return { est_tokens: Math.ceil((oldLen + newLen) / 4), cache_hit: false };
   }
   if (toolName === 'Write') {
-    return { est_tokens: Math.ceil(((toolInput && toolInput.content) || '').length / 4), cache_hit: false };
+    return { est_tokens: Math.ceil(stringLength(toolInput && toolInput.content) / 4), cache_hit: false };
   }
   if (toolName === 'Bash') {
-    const cmdLen = ((toolInput && toolInput.command) || '').length;
+    const cmdLen = stringLength(toolInput && toolInput.command);
     const resLen = typeof toolResponse === 'string' ? Math.min(toolResponse.length, 50000) : 0;
     return { est_tokens: Math.ceil((cmdLen + resLen) / 4), cache_hit: false };
   }
@@ -125,18 +146,52 @@ const { appendJsonl } = require(require('path').join(_osRoot.root, 'lib', 'os', 
 // recording tool events. Restored with jsonl-rotate's defaults (10k entries / 5 MB / 3 rotated).
 const LEDGER_OPTS = { maxEntries: 10000, maxBytes: 5 * 1024 * 1024, maxRotated: 3 };
 
+// --- Stored text redaction ---
+// Redact before cutting text for the state, ledger, or Agent summary. The
+// plugin's lib/ folder is beside hooks/ in source and in plugin data.
+// If redaction fails, return a marker instead of the raw value.
+const REDACTOR_UNAVAILABLE = '[redactor-unavailable]';
+// Redact past the tracking limit so distinct long paths don't share a clipped key.
+const PATH_REDACTION_LIMIT = 4096;
+const MAX_TRACKED_PATH_LENGTH = 200;
+let redactBounded;
+
+function storedText(value, max) {
+  if (redactBounded === undefined) {
+    try {
+      ({ redactBounded = null } = require(path.join(__dirname, '..', 'lib', 'redact-text.cjs')));
+    } catch {
+      redactBounded = null;
+    }
+  }
+  if (typeof redactBounded !== 'function') return REDACTOR_UNAVAILABLE;
+  try { return redactBounded(value, max); } catch { return REDACTOR_UNAVAILABLE; }
+}
+
+function pathForTracking(value) {
+  // Reject oversized input before the redactor can shorten it to a shared prefix.
+  if (value.length > PATH_REDACTION_LIMIT) return null;
+  const redacted = storedText(value, PATH_REDACTION_LIMIT);
+  if (redacted && redacted !== REDACTOR_UNAVAILABLE && redacted.length <= MAX_TRACKED_PATH_LENGTH) {
+    return redacted;
+  }
+  return null;
+}
+
 // --- Main hook logic ---
 
 async function main() {
-  const input = await readStdinJson();
+  const payload = await readStdinJson();
+  const input = isRecord(payload) ? payload : {};
 
-  const toolName = input.tool_name || '';
+  const toolName = typeof input.tool_name === 'string' ? input.tool_name : '';
   const toolInput = input.tool_input || {};
   const toolResponse = input.tool_response;
   const durationMs = safeNum(input.duration_ms);
   const caller = classifyCaller(input);
+  if (!caller) return;
   const aid = sanitizeAgentId(caller.id);
-  const sid = input.session_id || '';
+  const sid = typeof input.session_id === 'string' ? input.session_id : '';
   // One timestamp per invocation — every write site below shares it.
   const nowIso = new Date().toISOString();
 
@@ -157,20 +212,33 @@ async function main() {
   // --- Leak detection ---
   let agentState = { reads: {}, recent_searches: [], failed_count: 0 };
   try {
-    agentState = JSON.parse(fs.readFileSync(agentStatePath, 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(agentStatePath, 'utf8'));
+    if (isRecord(saved)) {
+      agentState = { reads: saved.reads, recent_searches: saved.recent_searches, failed_count: saved.failed_count };
+    }
   } catch { /* first call or missing */ }
 
   // (P0 #5) Cap agentState.reads to prevent unbounded growth + re-serialization cost
-  if (agentState.reads && Object.keys(agentState.reads).length > 200) {
+  if (!isRecord(agentState.reads) || Object.keys(agentState.reads).length > 200
+    || !Object.values(agentState.reads).every(Number.isFinite)) {
     agentState.reads = {};
   }
+  agentState.recent_searches = Array.isArray(agentState.recent_searches)
+    ? agentState.recent_searches
+      .filter(s => isRecord(s) && typeof s.ts === 'string' && typeof s.tool === 'string'
+        && typeof s.dir === 'string' && typeof s.pattern === 'string')
+      .map(({ pattern, tool, ts, dir }) => ({ pattern, tool, ts, dir }))
+    : [];
+  if (!Number.isFinite(agentState.failed_count)) agentState.failed_count = 0;
 
   // redundant_read
-  if (toolName === 'Read' && toolInput.file_path) {
-    const fp = toolInput.file_path;
-    agentState.reads[fp] = (agentState.reads[fp] || 0) + 1;
-    if (agentState.reads[fp] >= 2) {
-      leaks.push({ pattern: 'redundant_read', detail: `${fp} read ${agentState.reads[fp]}x` });
+  if (toolName === 'Read' && typeof toolInput.file_path === 'string' && toolInput.file_path) {
+    const fp = pathForTracking(toolInput.file_path);
+    if (fp !== null) {
+      agentState.reads[fp] = (agentState.reads[fp] || 0) + 1;
+      if (agentState.reads[fp] >= 2) {
+        leaks.push({ pattern: 'redundant_read', detail: `${fp} read ${agentState.reads[fp]}x` });
+      }
     }
   }
 
@@ -178,7 +246,7 @@ async function main() {
   if (!isSuccess) {
     agentState.failed_count = (agentState.failed_count || 0) + 1;
     if (agentState.failed_count >= 3) {
-      const snippet = typeof toolResponse === 'string' ? toolResponse.slice(0, 100) : '';
+      const snippet = typeof toolResponse === 'string' ? storedText(toolResponse, 100) : '';
       leaks.push({ pattern: 'failed_tool', detail: `${toolName}: ${snippet}` });
     }
   } else {
@@ -187,21 +255,28 @@ async function main() {
 
   // scatter_search
   if (toolName === 'Grep' || toolName === 'Glob') {
-    const searchDir = (toolInput.path || toolInput.directory || '.').toString();
     const now = Date.now();
-    agentState.recent_searches = (agentState.recent_searches || []).filter(
+    agentState.recent_searches = agentState.recent_searches.filter(
       s => now - new Date(s.ts).getTime() < 30000
     );
-    agentState.recent_searches.push({ pattern: toolInput.pattern || '', tool: toolName, ts: nowIso, dir: searchDir });
-    const sameDirSearches = agentState.recent_searches.filter(s => s.dir === searchDir);
-    if (sameDirSearches.length >= 3) {
-      leaks.push({ pattern: 'scatter_search', detail: `${sameDirSearches.length} searches in ${searchDir} within 30s` });
+
+    // A path or directory that is not a string reads as absent, so no conversion can throw here.
+    const searchPath = (typeof toolInput.path === 'string' && toolInput.path)
+      || (typeof toolInput.directory === 'string' && toolInput.directory) || '.';
+    const searchDir = pathForTracking(searchPath);
+    if (searchDir !== null) {
+      const pattern = typeof toolInput.pattern === 'string' ? toolInput.pattern : '';
+      agentState.recent_searches.push({ pattern: storedText(pattern, 200), tool: toolName, ts: nowIso, dir: searchDir });
+      const sameDirSearches = agentState.recent_searches.filter(s => s.dir === searchDir);
+      if (sameDirSearches.length >= 3) {
+        leaks.push({ pattern: 'scatter_search', detail: `${sameDirSearches.length} searches in ${searchDir} within 30s` });
+      }
     }
   }
 
   // wrong_tool
   if (toolName === 'Bash') {
-    const wrongCmd = detectWrongTool(toolInput.command || '');
+    const wrongCmd = detectWrongTool(typeof toolInput.command === 'string' ? toolInput.command : '');
     if (wrongCmd) {
       leaks.push({ pattern: 'wrong_tool', detail: `Used Bash(${wrongCmd}) instead of dedicated tool` });
     }
@@ -238,38 +313,48 @@ async function main() {
 
   // --- Tier 2: Agent tool extraction ---
   if (toolName === 'Agent' && toolResponse && typeof toolResponse === 'object' && toolResponse.status === 'completed') {
+    const model = toolInput.model;
+    const serviceTier = toolResponse.usage && toolResponse.usage.service_tier;
     const agentSummary = {
       ts: nowIso, sid, aid: caller.id, caller: caller.type, name: caller.name,
       event: 'agent_summary',
       totalTokens: safeNum(toolResponse.totalTokens),
       totalToolUseCount: safeNum(toolResponse.totalToolUseCount),
       totalDurationMs: safeNum(toolResponse.totalDurationMs),
-      model: (toolInput && toolInput.model) || 'unknown',
+      model: typeof model === 'string' && model ? storedText(model, 64) : 'unknown',
       usage: {
         input_tokens: safeNum(toolResponse.usage && toolResponse.usage.input_tokens),
         output_tokens: safeNum(toolResponse.usage && toolResponse.usage.output_tokens),
         cache_creation_input_tokens: safeNum(toolResponse.usage && toolResponse.usage.cache_creation_input_tokens),
         cache_read_input_tokens: safeNum(toolResponse.usage && toolResponse.usage.cache_read_input_tokens),
-        server_tool_use: (toolResponse.usage && toolResponse.usage.server_tool_use) || null,
-        service_tier: (toolResponse.usage && toolResponse.usage.service_tier) || null,
+        server_tool_use: serverToolCounters(toolResponse.usage && toolResponse.usage.server_tool_use),
+        service_tier: typeof serviceTier === 'string' && serviceTier ? storedText(serviceTier, 64) : null,
       },
     };
 
     try { appendJsonl(ledgerPath, agentSummary, LEDGER_OPTS); } catch { /* best-effort */ }
 
     // Write per-agent summary file for O(1) lookup by os-agent-cleanup
-    const agentId = sanitizeAgentId(toolResponse.agentId || caller.id);
+    const responseId = typeof toolResponse.agentId === 'string' ? toolResponse.agentId : '';
+    const agentId = sanitizeAgentId(responseId || caller.id);
     const summaryPath = path.join(stateDir, `agent-summary-${agentId}.json`);
     try { fs.writeFileSync(summaryPath, JSON.stringify(agentSummary)); } catch { /* best-effort */ }
   }
 
   // --- Heartbeat update ---
   const heartbeatPath = path.join(heartbeatDir, `${aid}.json`);
-  let hbData = { caller: caller.type, name: caller.name, last_seen: '', tool_count: 0, leak_count: 0 };
-  try { hbData = JSON.parse(fs.readFileSync(heartbeatPath, 'utf8')); } catch { /* first write */ }
-  hbData.last_seen = nowIso;
-  hbData.tool_count = (hbData.tool_count || 0) + 1;
-  hbData.leak_count = (hbData.leak_count || 0) + leaks.length;
+  const hbData = { caller: caller.type, name: caller.name, last_seen: nowIso, tool_count: 0, leak_count: 0 };
+  try {
+    const saved = JSON.parse(fs.readFileSync(heartbeatPath, 'utf8'));
+    if (isRecord(saved)) {
+      if (typeof saved.caller === 'string') hbData.caller = saved.caller;
+      if (typeof saved.name === 'string') hbData.name = saved.name;
+      if (Number.isFinite(saved.tool_count)) hbData.tool_count = saved.tool_count;
+      if (Number.isFinite(saved.leak_count)) hbData.leak_count = saved.leak_count;
+    }
+  } catch { /* first write or missing */ }
+  hbData.tool_count += 1;
+  hbData.leak_count += leaks.length;
   try { fs.writeFileSync(heartbeatPath, JSON.stringify(hbData)); } catch { /* best-effort */ }
 
   // --- Session-level heartbeat for session-reaper.cjs ---
@@ -278,8 +363,10 @@ async function main() {
     // catch treats as "no registry" — one fewer stat on every call.
     const sessionRegPath = path.join(stateDir, 'session-processes.json');
     const reg = JSON.parse(fs.readFileSync(sessionRegPath, 'utf8'));
-    reg.last_heartbeat = nowIso;
-    fs.writeFileSync(sessionRegPath, JSON.stringify(reg, null, 2));
+    if (isRecord(reg)) {
+      reg.last_heartbeat = nowIso;
+      fs.writeFileSync(sessionRegPath, JSON.stringify(reg, null, 2));
+    }
   } catch { /* absent or unreadable — best-effort */ }
 
   // --- ZOM-PRV-002 T9: Bridge heartbeat to kernel process-registry JSONL ---
@@ -306,16 +393,19 @@ async function main() {
   if (caller.type === 'main') {
     try {
       const ctxPath = path.join(stateDir, 'hud-context.json');
-      const cwd = input.cwd || process.cwd();
+      const cwd = (typeof input.cwd === 'string' && input.cwd) || process.cwd();
       let workflow = null, phase = '', progress = '', label = 'idle';
 
       if (fs.existsSync(path.join(cwd, '.forge-session.json'))) {
         try {
           const forge = JSON.parse(fs.readFileSync(path.join(cwd, '.forge-session.json'), 'utf8'));
           workflow = 'forge';
-          phase = forge.phase || '';
-          const done = (forge.completed_tasks || []).length;
-          const total = (forge.current_phase_tasks || []).length + done + (forge.blocked_tasks || []).length;
+          if (typeof forge.phase === 'string') phase = forge.phase;
+          else if (Number.isFinite(forge.phase)) phase = String(forge.phase);
+          const done = Array.isArray(forge.completed_tasks) ? forge.completed_tasks.length : 0;
+          const current = Array.isArray(forge.current_phase_tasks) ? forge.current_phase_tasks.length : 0;
+          const blocked = Array.isArray(forge.blocked_tasks) ? forge.blocked_tasks.length : 0;
+          const total = current + done + blocked;
           progress = total ? `${done}/${total}` : '';
           label = `forge:${phase}`;
         } catch { workflow = 'forge'; label = 'forge'; }
@@ -337,8 +427,8 @@ async function main() {
   // --- HUD live data layer: running counters + gated cheap health refresh ---
   try {
     const metaPath = path.join(stateDir, 'session-meta.json');
-    if (fs.existsSync(metaPath)) {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : null;
+    if (isRecord(meta)) {
 
       // Self-heal next_handoff_number from _runs/HANDOFF-S*.md every refresh.
       // This value is a closeout candidate, not proof that the current runtime
@@ -354,15 +444,20 @@ async function main() {
 
       // Running counter updates (O(1) per hook invocation)
       const estDelta = Number.isFinite(tokenEst.est_tokens) ? tokenEst.est_tokens : 0;
-      meta.est_tokens_running_total = (meta.est_tokens_running_total || 0) + estDelta;
-      meta.tool_count_running = (meta.tool_count_running || 0) + 1;
+      meta.est_tokens_running_total = (Number.isFinite(meta.est_tokens_running_total) ? meta.est_tokens_running_total : 0) + estDelta;
+      meta.tool_count_running = (Number.isFinite(meta.tool_count_running) ? meta.tool_count_running : 0) + 1;
+      if (Object.hasOwn(meta, 'total_tool_ms') && !Number.isFinite(meta.total_tool_ms)) meta.total_tool_ms = 0;
       if (durationMs >= 0) meta.total_tool_ms = (meta.total_tool_ms || 0) + durationMs;
+      if (meta.context_window != null && !Number.isFinite(meta.context_window)) delete meta.context_window;
+      if (meta.model != null && typeof meta.model !== 'string') delete meta.model;
       const ctxWindow = meta.context_window || (/opus|fable|sonnet-5|^sonnet$/i.test(meta.model || '') ? 1000000 : 200000);
       meta.est_context_pct = Math.min(100, Math.round(
         (meta.est_tokens_running_total / ctxWindow) * 100
       ));
 
       // Adaptive cooldown based on current health
+      if (meta.last_refresh_ms != null && !Number.isFinite(meta.last_refresh_ms)) meta.last_refresh_ms = 0;
+      if (meta.consecutive_healthy != null && !Number.isFinite(meta.consecutive_healthy)) meta.consecutive_healthy = 0;
       let cooldown = 60_000; // default: all healthy (single pass)
       let anyDegraded = false;
       try {

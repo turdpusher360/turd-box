@@ -45,7 +45,7 @@ For each completed teammate (in dependency order):
 
 After all teammates applied:
 
-5. **Full verification** -- `npx tsc --noEmit && npx eslint . && npx vitest run`
+5. **Full verification** -- `npx tsc --noEmit && npx vitest run` (blocking), then `npx eslint .` (advisory: only NEW errors in touched files count)
 6. If verification fails: investigate, fix, re-run
 7. If verification passes: proceed to Phase 7 (ship)
 

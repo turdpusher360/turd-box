@@ -101,6 +101,7 @@ function readGitStatus({ cwd = REPO_ROOT, timeoutMs = GIT_PROBE_TIMEOUT_MS, dead
       timeout: budget,
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      windowsHide: true,
     });
   };
 
@@ -192,6 +193,7 @@ function readRecentEdits() {
       encoding: 'utf8',
       timeout: 3000,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      windowsHide: true,
     });
     const files = diffOut.split('\n').map((l) => l.trim());
     return {
@@ -225,6 +227,7 @@ function readRecentCommits(n, { cwd = REPO_ROOT, timeoutMs = 3000, deadline = nu
     const out = execFileSync('git', ['log', `-${n}`, '--format=%h\t%s\t%cI'], {
       cwd, encoding: 'utf8', timeout: budget,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      windowsHide: true,
     });
     return out.trim().split('\n').filter(Boolean).map(line => {
       const [sha, subject, ts] = line.split('\t');

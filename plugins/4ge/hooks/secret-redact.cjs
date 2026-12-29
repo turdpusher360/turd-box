@@ -9,6 +9,12 @@
  * the secret to project .env, and BLOCKS the prompt so the model never
  * sees the value.
  *
+ * Not in reach of any hook: Claude Code writes the typed prompt to its own files
+ * before it starts one. history.jsonl holds it (paste-cache/ for a large paste),
+ * and a prompt sent while Claude is busy, or through a headless stream, also
+ * leaves a queue-operation line in the session file. Those copies stay on this
+ * computer (measured on 2.1.356 to 2.1.358).
+ *
  * This copy runs from ${CLAUDE_PLUGIN_DATA}/hooks in every project that
  * enables the plugin. It never steps aside for a project hook: a settings
  * entry that merely mentions secret-redact can be marker-only and fail open
@@ -114,6 +120,25 @@ function parseInput(raw) {
   if (key) return { key, value, mode: 'auto' };
 
   return null;
+}
+
+// A secret typed where its name or its file belongs would be printed as one (an
+// access key id in front, a padded base32 seed, a password as the file name).
+// So only what looks like a usual name is printed. A value in capitals that has
+// one of these words between underscores cannot be told apart.
+const NAME_WORDS = new Set([
+  'KEY', 'KEYS', 'APIKEY', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASSWORD', 'PGPASSWORD', 'PASSWD', 'PWD',
+  'PASS', 'PASSPHRASE', 'PAT', 'PIN', 'ID', 'SID', 'URL', 'URI', 'DSN', 'CONNECTION', 'WEBHOOK', 'AUTH',
+  'CREDENTIALS', 'USER', 'USERNAME', 'EMAIL', 'HOST', 'SEED', 'SALT', 'CERT',
+]);
+const USUAL_FILE_RE = /^\.env(?:\.(?:local|development|dev|staging|stage|production|prod|preview|test|ci|example)){0,2}$/;
+
+function shownName(key) {
+  return key.split('_').some((word) => NAME_WORDS.has(word)) ? key : 'a key (name not shown: it is not a usual one; check that the name stands before the value)';
+}
+
+function shownFile(base) {
+  return USUAL_FILE_RE.test(base) ? base : 'the file you named';
 }
 
 function escapeRe(s) {
@@ -229,11 +254,24 @@ function upsertEnv(envPath, key, value) {
   }
 }
 
-// Emit a block and exit. Reasons never carry the value. If stdout cannot be
-// written, exit 2 with a value-free stderr line.
-function block(reason, stopReason) {
+// True of every block, also when nothing was saved.
+const HISTORY_NOTE = '\nThe model does not get this prompt. Claude Code keeps a copy of what you typed in its own files on this computer (prompt history, paste cache or session file).';
+
+// Emit a block and exit. Reasons never carry the value. Exactly these fields:
+// with `continue: false` Claude Code keeps the blocked prompt in the conversation
+// and sends the value to the model with the next message, and that wins over
+// suppressOriginalPrompt in the same answer. Without suppressOriginalPrompt the
+// notice repeats the prompt on screen and in the session file. When several hooks
+// answer one prompt, the answer that arrives first decides, so every copy needs
+// this shape. If stdout cannot be written, exit 2 with a value-free stderr line:
+// the model still gets nothing, but the notice then repeats the prompt.
+function block(reason) {
   try {
-    process.stdout.write(JSON.stringify({ decision: 'block', reason, continue: false, stopReason }) + '\n');
+    process.stdout.write(JSON.stringify({
+      decision: 'block',
+      reason: reason + HISTORY_NOTE,
+      hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true },
+    }) + '\n');
   } catch {
     try { process.stderr.write('[secret-redact] blocked; stdout unavailable\n'); } catch { /* nothing left to report on */ }
     process.exit(2);
@@ -243,8 +281,7 @@ function block(reason, stopReason) {
 
 function failClosed(why) {
   block(
-    '[secret-redact] blocked: ' + why + '. Nothing was saved. Resend /secret on its own as the whole prompt.',
-    'secret capture failed closed'
+    '[secret-redact] blocked: ' + why + '. Nothing was saved. Resend /secret on its own as the whole prompt.'
   );
 }
 
@@ -319,8 +356,7 @@ async function main() {
     const m = prompt.trim().match(RAW_COMMAND_RE);
     if (!m) {
       return block(
-        '[secret-redact] /secret must be the whole prompt, on its own. Nothing was saved, and the prompt was blocked so the value stays out of the conversation.',
-        'secret command not alone'
+        '[secret-redact] /secret must be the whole prompt, on its own. Nothing was saved, and the prompt was blocked so the value stays out of the conversation.'
       );
     }
     args = (m[1] || '').trim();
@@ -329,8 +365,7 @@ async function main() {
   const fileFlag = extractFileFlag(args);
   if (fileFlag.missingPath) {
     return block(
-      '[secret-redact] --file requires a path, e.g. /secret --file .env.local KEY=value',
-      'secret --file missing path'
+      '[secret-redact] --file requires a path, e.g. /secret --file .env.local KEY=value'
     );
   }
 
@@ -338,21 +373,20 @@ async function main() {
   if (fileFlag.filePath) {
     const target = resolveTarget(payload.cwd, fileFlag.filePath);
     if (target.error) {
-      return block('[secret-redact] ' + target.error, 'secret --file target rejected');
+      return block('[secret-redact] ' + target.error);
     }
     envPath = target.path;
-    targetLabel = target.label;
+    targetLabel = shownFile(target.label);
   } else {
     const root = projectRoot();
     if (!root) {
       return block(
-        '[secret-redact] blocked: no project root (CLAUDE_PROJECT_DIR is not set). Nothing was saved. Use /secret --file <path.env> KEY=value.',
-        'secret target rejected'
+        '[secret-redact] blocked: no project root (CLAUDE_PROJECT_DIR is not set). Nothing was saved. Use /secret --file <path.env> KEY=value.'
       );
     }
     const target = checkTarget(path.join(root, '.env'));
     if (target.error) {
-      return block('[secret-redact] ' + target.error, 'secret target rejected');
+      return block('[secret-redact] ' + target.error);
     }
     envPath = target.path;
     targetLabel = '.env';
@@ -362,8 +396,7 @@ async function main() {
 
   if (!parsed) {
     return block(
-      '[secret-redact] could not parse input. Try:\n  /secret KEY=value\n  /secret KEY value\n  /secret --file <path.env> KEY=value\n  /secret <token with recognized prefix>',
-      'secret input not parsed'
+      '[secret-redact] could not parse input. Try:\n  /secret KEY=value\n  /secret KEY value\n  /secret --file <path.env> KEY=value\n  /secret <token with recognized prefix>'
     );
   }
 
@@ -372,15 +405,15 @@ async function main() {
     result = upsertEnv(envPath, parsed.key, parsed.value);
   } catch (e) {
     // The code only: e.message carries the filesystem path.
-    return block('[secret-redact] failed to write ' + targetLabel + ' (' + ((e && e.code) || 'error') + ')', 'env write failed');
+    return block('[secret-redact] failed to write ' + targetLabel + ' (' + ((e && e.code) || 'error') + ')');
   }
 
   const action = result.existed ? 'updated' : 'added';
   const note = parsed.mode === 'auto' ? ' (key auto-detected from prefix)' : '';
-  const reason = '[secret-redact] ' + action + ' ' + parsed.key +
+  const reason = '[secret-redact] ' + action + ' ' + shownName(parsed.key) +
     ' in ' + targetLabel + ' (length ' + parsed.value.length + ')' + note;
 
-  return block(reason, reason);
+  return block(reason);
 }
 
 // Anything that throws got here before the pre-test settled or after a hit:

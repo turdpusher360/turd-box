@@ -34,6 +34,25 @@ const path = require('path');
 const QUEUE_FILE = process.env.FEEDBACK_QUEUE_FILE ||
   path.join(process.cwd(), '_runs', 'feedback-queue.jsonl');
 
+// The queue line is stored on disk, so the command and the error are redacted
+// before they are cut. The redactor sits in the plugin's lib/
+// folder, beside hooks/ in the source tree and in the plugin data folder alike.
+// A copy without it stores a fixed marker in their place, never the raw text.
+const REDACTOR_UNAVAILABLE = '[redactor-unavailable]';
+
+function loadRedactor() {
+  try {
+    const { redactBounded } = require(path.join(__dirname, '..', 'lib', 'redact-text.cjs'));
+    if (typeof redactBounded === 'function') return redactBounded;
+  } catch { /* marker below */ }
+  return null;
+}
+
+function storedText(redactBounded, value, max) {
+  if (!redactBounded) return REDACTOR_UNAVAILABLE;
+  try { return redactBounded(value, max); } catch { return REDACTOR_UNAVAILABLE; }
+}
+
 /**
  * Extract the first meaningful token from a shell command.
  * Strips leading env-var assignments, sudo, node invocations, etc.
@@ -111,23 +130,32 @@ if (require.main === module) {
     const data = await readStdinJson();
 
     // Only process Bash tool failures
-    if ((data.tool_name || '') !== 'Bash') {
+    if (!data || typeof data !== 'object' || data.tool_name !== 'Bash') {
       process.exit(0);
     }
 
-    const command = String(data.tool_input && data.tool_input.command
-      ? data.tool_input.command
-      : data.tool_use_input && data.tool_use_input.command
-        ? data.tool_use_input.command
-        : '').substring(0, 200);
-
-    const error = String(data.error || '').substring(0, 300);
+    const commandInput = data.tool_input?.command;
+    const fallbackCommand = data.tool_use_input?.command;
+    const rawCommand = (typeof commandInput === 'string' && commandInput)
+      || (typeof fallbackCommand === 'string' ? fallbackCommand : '');
+    const rawError = typeof data.error === 'string' ? data.error : '';
     const exitCode = typeof data.exit_code === 'number' ? data.exit_code : null;
 
-    const cmdToken = extractCommandToken(command);
-    const normErr = normalizeError(error);
-    const category = categorize(command, normErr);
-    const pattern_key = buildPatternKey(cmdToken, normErr);
+    // The category is a fixed label, so it reads the raw text in memory. The
+    // stored command and error are redacted text, and the pattern key is built
+    // from them or, when they are the marker, is the category label.
+    const category = categorize(rawCommand.substring(0, 200), normalizeError(rawError.substring(0, 300)));
+    const redactBounded = loadRedactor();
+    const command = storedText(redactBounded, rawCommand, 200);
+    const error = storedText(redactBounded, rawError, 300);
+
+    // Without a working redactor the stored text is the marker, and a key
+    // built from it would merge every failure into one false recurring
+    // pattern, so such a line is keyed on its fixed category label.
+    const redacted = command !== REDACTOR_UNAVAILABLE && error !== REDACTOR_UNAVAILABLE;
+    const pattern_key = redacted
+      ? buildPatternKey(extractCommandToken(command), normalizeError(error))
+      : category;
 
     const entry = {
       ts: new Date().toISOString(),

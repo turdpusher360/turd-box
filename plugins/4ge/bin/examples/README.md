@@ -36,6 +36,32 @@ status, and `=`/`-` score bars are DERIVED from scores via the output-format.md
 formulas — the render can never contradict its own numbers. All rendered lines
 are ≤ 79 chars (oversized free text is truncated).
 
+## Coloured status board (the one ANSI renderer here)
+
+| Renderer | Surface | Example input |
+|----------|---------|---------------|
+| `bin/status-board.cjs` | Session status board on the Bash canvas (`docs/hud/status-board.md`) | `status-board.example.json` |
+
+This one is a deliberate exception to the NO-ANSI rule above: it draws the
+coloured panel that `docs/hud/status-board.md` prescribes for the Bash canvas,
+so colour is its default. It reads the same file the status-board side pane
+reads (`<repo root>/_runs/status-board/<sid8>.json`) and its flags differ from
+the three above (`--plain`, not `--mode=plain`):
+
+```bash
+node plugins/4ge/bin/status-board.cjs --file plugins/4ge/bin/examples/status-board.example.json
+node plugins/4ge/bin/status-board.cjs --sid <first 8 of the session id> --plain
+node plugins/4ge/bin/status-board.cjs --schema   # also: --json, --width <n>, --root <dir>
+```
+
+`--plain` (or `NO_COLOR` set, or `TERM=dumb`) drops all ANSI. Bad input exits
+non-zero with one line on stderr. Same input, same bytes.
+
+Write the file with `name` on each item and each line as an object: the side
+pane reads only those. `title` in place of `name` and a bare string as a line
+work in this command only: the side pane leaves out an item that has only
+`title`, and shows a bare-string line as an empty line.
+
 ## Screenshot capture wiring (next step, not done here)
 
 Each canonical example renders byte-identical to the shipped marketplace

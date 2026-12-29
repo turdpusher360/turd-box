@@ -18,7 +18,7 @@ Dispatch on `sonnet-execute` for hook system work: fixing, modifying, or creatin
 ## Workflow
 
 1. `memory_search` for hook system context (2-4 word query)
-2. Vocabulary doc is pre-loaded via CONTEXT_MAP injection only when dispatched as sonnet-execute (the Phase B precondition is then satisfied automatically); otherwise Read the doc first
+2. Read the vocabulary doc before the first edit; nothing pre-loads it (the SubagentStart CONTEXT_MAP has been empty since DFE ADV-12, 2026-10-24), and the Phase B ref-doc-gate denies an edit made before that Read, naming the missing doc
 3. Grep existing patterns in `.claude/hooks/` and `.claude/settings.json`
 4. Implement using hook-utils patterns and exit code protocol from vocabulary doc
 5. Verify wiring in settings.json -- add matcher block if new hook

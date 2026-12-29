@@ -3,6 +3,252 @@
 All notable public changes to the 4ge Claude Code plugin are documented here.
 Versions follow Semantic Versioning.
 
+## [2.11.29] - 2026-12-29
+
+The plugin now names the real number of commands, and the vendored `pin-hooks.cjs` can compare its files with the signed list without writing a new list.
+
+### Fixed
+- The two root manifests (`.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`), the README and the architecture page named 40 or 39 commands. They now name the real number, 41.
+- The sample board in `bin/examples/status-board.example.json` uses neutral item names.
+- The help, the README and the command descriptions of `/4ge:secret` say that the model does not get the value while the hook of the command runs. Before, they promised it without that condition.
+- `/4ge:forge` no longer names a fixed project when it stores its session summary.
+
+### Added
+- `pin-hooks.cjs --check` (the copy under `vendor/scripts/`) compares the pinned files with the signed list and writes no list; it can create an empty `.claude` folder in the project. The copy in the plugin compares the files of the plugin's own `vendor/` folder, not the hooks of your project. It checks the signature of the list first, then reports the files that were added, removed or changed. Exit code 0: the files match. 1: they differ. 2: it cannot tell, because there is no list, no key, the list cannot be read or its signature is not valid.
+- `pin-hooks.cjs --help` prints the usage. Only a run with no argument writes the list and tries to sign it (without a key the list stays unsigned, and the script says so); an unknown argument writes nothing and exits with 2.
+- `vendor/os-manifest.json` records the checksums of the new `pin-hooks.cjs`.
+
+## [2.11.28] - 2026-12-28
+
+`/4ge:secret` no longer hands the secret to the model.
+
+### Security
+- `/4ge:secret` and `/4ge:superdupersecret` stored the value and stopped the turn, but Claude Code kept the blocked prompt in the conversation: the model could read the value with the next message or after a resume, and the session file held it. The hook now answers in the form that leaves the prompt out, on every path (stored, refused, name missing, store fails). Measured on Claude Code 2.1.356 to 2.1.358; older versions were not tested.
+- After the update, close every Claude Code session that was open before it, then start a new one. A session that stays open can keep the earlier plugin version and copy its old hook back for all sessions, for example when it compacts or after `/clear`.
+- If you used `/4ge:secret` with an earlier version, treat that value as seen by the model and change it.
+- Not in reach of the plugin: Claude Code writes what you type to its own files before any hook runs: in a terminal to the prompt history (`~/.claude/history.jsonl`, or `paste-cache/` for a large paste), and to the session file when you send it while Claude is busy or through a headless or SDK client. The command help and every reply of `/4ge:secret` say so.
+- The reply shows a name or a file only when it looks like a usual one, so a value typed in its place is no longer printed. Not caught: a value in capitals that has a word such as KEY or PIN between underscores.
+- The credential guard had the same fault: a prompt that it blocked for a credential was still in the conversation at the next message. It now gives the same answer, so the blocked prompt is no longer repeated on the screen; in a terminal you find it in your prompt history.
+
+### Fixed
+- `/4ge:dfe` and the spec review of `/4ge:forge` accept a review that ran on Opus 5.6 as well as on Opus 5.5. Before, every review in a session whose `opus` is Opus 5.6 was blocked. Each review must still run on one of the two from start to end; Opus 5, a fallback model and a change of model during the review stay blocked.
+
+## [2.11.27] - 2026-12-26
+
+The shipped agents match this project's own copies again, and a check keeps it so.
+
+### Fixed
+- The five `/4ge:dfe` review helpers write their report to the path the command gives them. Before, they could write to a different file name and the command did not find the report.
+- `forge-brainstorm` and `forge-shipper` can use the memory tools that their instructions ask for, and `forge-planner` loads both of them.
+- `forge-brainstorm` saves the spec with `-design` in the file name, as `/4ge:forge` expects.
+- `forge-shipper` clears the HUD progress file and forge's own heartbeat file at the end of a run.
+- `general-purpose` keeps project memory, like the other agents.
+- Five agents no longer point to a routing table that does not ship with the plugin, and `sonnet-research` no longer lists a skill that belongs to `opus-planner`.
+- The help of `status-board` says correctly which short forms the side pane shows.
+
+### Security
+- The DFE GitHub Action builds on Node 22.24.0 (versioned by the dfe-action tags, not the plugin).
+
+## [2.11.26] - 2026-12-25
+
+An operator order without a state now counts as open, and `/4ge:signoff` runs the repository's closeout check before it commits.
+
+### Changed
+- `/4ge:decide` writes a row file. A row of the operator needs one more field, `order`: `open`, `running: <who>`, `landed: <repo>@<commit>`, `done: <file or URL>` or `none: <why>`.
+- The open-orders list, the hand-over check and the start packet show an order without a state as open, and name the orders that their own row closed in the last 48 hours.
+- `/4ge:signoff` stages the rotated archives that Git tracks and the pickup of the current frame. When the repository has `scripts/closeout-check.cjs`, it runs that check and does not commit on a fault.
+- `/4ge:reconcile` asks for the name of a check, or the reason why there is none, when it proposes to close a P0, P1 or P2 row.
+
+### Fixed
+- `/4ge:signoff` no longer takes a pickup file for the latest handoff.
+- The hand-over check reads headings with one hash mark, and a file whose first line is a `# PRE-COMPACT` title. The title counts only when the file has no other hand-over heading, so an older heading below it is read in its place.
+
+## [2.11.25] - 2026-12-24
+
+The session cartridge now carries a checksum, and a new session uses it only when the checksum matches.
+
+### Security
+- `/4ge:signoff` stamps `_runs/session-cartridge.json` with a sha256 `digest`. Session start, the boot brief and the session pill leave out a cartridge whose checksum is missing or wrong, and session start says so in one fixed line.
+- `/4ge:signoff` reads the old cartridge through the same check, and builds a new one from scratch when it does not pass.
+- A file whose text is not what the stamp writes, for example one that holds the same key twice, counts as a wrong checksum.
+- The checksum catches damage: a partial write, a stray edit, merge leftovers, another writer. It does not catch someone who can rewrite the file, because they can recompute it.
+
+### Changed
+- A cartridge written before this version has no checksum, so session start leaves it out. The next session end replaces an automatic one. A sign-off summary stays on disk, left out, until the next sign-off or for 48 hours.
+
+## [2.11.24] - 2026-12-21
+
+The secret redactor knows more shapes, so less can reach the files the plugin's hooks store.
+
+### Security
+- Text that hooks store (the tool ring, the feedback queue, the resource ledger) now also loses GitHub app, user and refresh tokens, GitLab, npm, Hugging Face, Google, Stripe test and restricted keys, webhook signing secrets, Slack refresh tokens, `Authorization: Basic`, `Token` and `ApiKey` values, `password: value` lines, `--password value` flags, `-u name:value` flags, `Cookie:` headers, signed-URL signatures, and a token used as a URL's user name.
+- A long run of `eyJ` text no longer makes the redactor take seconds.
+
+## [2.11.23] - 2026-12-07
+
+The plugin's `sonnet-overflow-guard` hook now warns and never blocks, the same as the project copy it steps aside for.
+
+### Changed
+- `sonnet-overflow-guard` (PreToolUse on Agent and Workflow) no longer denies a Sonnet spawn that would fetch heavy output without writing to disk first. It allows the call and prints an advisory, because Sonnet 5.5 has a 1M-token window; its audit line records `advise`. It still steps aside, silent, when a project wires its own copy.
+- `/help hooks` describes the hook as warn-only.
+
+## [2.11.22] - 2026-11-26
+
+### Changed
+- Teammate briefs from `/4ge:session-tasking` and the `/4ge:forge` Phase 5 implementation, research, and review prompts now tell the teammate not to call the advisor tool.
+
+## [2.11.21] - 2026-11-26
+
+### Added
+- `/4ge:fleet` shows a compact, read-only view of Claude Code, Codex, and agy sessions, waiting gates, and rig load.
+- The local `fleet.cjs` CLI supports `--diff`, `--json`, `--watch`, and `--events` without changing sessions or sending notifications.
+
+## [2.11.20] - 2026-11-26
+
+`/4ge:session-tasking` now runs up to 16 teammates at once, the same number as the rig's agent cap.
+
+### Changed
+- `session-tasking` raises its teammate cap from 8 to 16 in the skill budget, the teammate contract and the wave script (`MAX_CONCURRENT = 16`; `maxConcurrent` takes 1 to 16). The number matches the agent cap in the project's `.claude/hooks/process-cap-gate.cjs` (operator pick row S791.lead-3d70b93a.6), which lands in the same change. A test keeps the wave cap at or under that agent cap.
+- The skill now says the process cap also defers a spawn under CPU pressure, and that the Workflow tool has its own concurrency gate.
+
+## [2.11.19] - 2026-11-26
+
+The three Forge pipeline agents now declare a priority the OS kernel accepts. The outhouse wizard no longer asks agents for a turn cap, and `/prime implement` points at the console.log check that runs today.
+
+### Changed
+- The outhouse wizard no longer docks an agent for a missing `maxTurns`, and no longer proposes setting one (ruling G7: no agent turn caps). A test fails if a turn-cap threshold or proposal comes back.
+- The Blueprint DFE, five DFE minion and master-auditor templates no longer set `maxTurns`.
+
+### Fixed
+- `forge-brainstorm`, `forge-planner` and `forge-shipper` declared `priority: P1`, which is not one of the kernel's priority values (`low`, `normal`, `high`, `critical`; `lib/os/kernel/contracts.cjs`). They now declare `priority: high`. The project copies in `.claude/agents/` get the same change.
+- `/prime implement` named anti-patterns from `console-log-edit-warn`, a hook shelved since S566. It now names the console.log check in `post-edit-meta.cjs` (`checks/post-tool-dispatch.cjs`) and says the older hook is shelved.
+
+## [2.11.18] - 2026-11-26
+
+The session boot now names every open pull request, and `/signoff` gives each one a disposition in the pickup. The strand count also sees local branches that were never pushed.
+
+### Added
+- Boot `[open-prs]` line. The strand-o-meter background refresh reads the open pull requests of each GitHub repo in the portfolio list with one bulk read-only `gh pr list` call (each call is killed after 90 seconds, and the whole read stops after six minutes). The boot prints the number of each pull request a person opened, with drafts marked, a per-repo count of bot pull requests and the age of the read. A repo whose read fails is named as unread. The boot itself never calls GitHub.
+- `/signoff` Step 4.5: a live list of open pull requests (`strand-o-meter.cjs --open-prs`) and one disposition line per pull request in the pickup (`land`, `wait-ci`, `wait-operator`, `wait-review`, `park` or `close`, with the next action and its owner). The step only reads; it never merges, closes or comments.
+
+### Fixed
+- The strand count missed local branches with no upstream (never pushed, or their upstream is gone). They now count when they hold work the default branch lacks, and the boot names the newest branches of each kind. The merged-residue check now also runs on repos with more than 200 local branches: one `--no-merged` call drops merged branches first, and the cap counts what is left.
+
+## [2.11.17] - 2026-11-25
+
+`/4ge:reconcile` no longer dead-ends on a frozen `BACKLOG.md`: when the repo lists its live sources, it runs a read-only digest of them and writes proposals. The self-check skills read the current session's own records, and the plugin's help, tour, audit and README text now match what the plugin ships.
+
+### Added
+- `/4ge:reconcile` live route. When `BACKLOG.md` is a frozen snapshot and the repo has `.4ge/reconcile-sources.json`, reconcile builds a read-only digest of the listed sources (the task ledger, `TASKING.md`, the operator queue, the decisions log and recent commits) and has one agent write proposals only. It flags ledger rows a commit cites while still open, dormant rows, ledger lines that cannot be parsed, are duplicated or have no id, a `TASKING.md` over its row cap or age window, and operator-queue items a later decision may answer. Ledger proposals are applied through the repo's ledger writer, never by the agent. `BACKLOG.md` stays as it is, and a listed source that is missing stops the run before any write with `SOURCE MISSING`. Without a source list, reconcile still stops on a frozen `BACKLOG.md` and writes nothing.
+- One shared module holds the continuity caps and the `TASKING.md` sprint-row rule, so the continuity rotator and the reconcile digest count the same rows. The plugin's rotator loads the vendored copy first and stops without writing when no copy loads.
+
+### Fixed
+- `/4ge:reconcile` describes what it does on a frozen `BACKLOG.md` instead of promising a fold it cannot run.
+- The session-audit and repo-hygiene self-checks start from the records the hooks write for the current session id (files edited, the memory marker, the verification marker) instead of searching all of `_runs/` and naming marker files no hook writes.
+- The plugin description, `/4ge:help`, `/4ge:audit`, `/4ge:tour`, the README and the marketplace listing no longer carry outdated counts and descriptions: the plugin has 11 OS capabilities, and `/4ge:audit` is described by its quick, panel, domain and full modes. A test now checks the skill and capability counts against the plugin's own files.
+
+## [2.11.16] - 2026-11-25
+
+The help menu now leads to the main 4ge menus, audit and review commands ask what to review when no target is clear, and the usage screen no longer guesses which login owns the cached plan. Session hooks also redact more of the text they write to disk.
+
+### Changed
+- `/4ge:help` with no arguments opens menus for learning, building, operating, maintaining and shipping. It can also show a pick list of commands and skills. `/4ge:forge` with no arguments opens its guided menu instead of prompting for a task.
+- `/4ge:audit` with no arguments asks what to review, then how deep to go. `/4ge:dfe` still checks unstaged changes first; if it finds nothing reviewable, it offers staged changes, the branch against the default branch, or all tracked reviewable files.
+- Session tasking has named modes for brainstorming, research, audit, reconciliation, fixes, builds, landing and a command-and-skill sweep. Its native menus break large pick lists into smaller questions, and it makes an HTML picker only on request. Where the Workflow tool is available and allowed, it checks the wave before starting teammates and reports their results individually.
+- Audit, review and maintenance commands now end with runnable `Next:` lines when there is a useful follow-up. The `/4ge:board` text fallback now allows up to 12 lines.
+- The bundled harness-gate baseline now targets Claude Code 2.1.332.
+
+### Fixed
+- `/4ge:usage` links the cached plan to local usage only when the cache names a login and exactly one local account matches. Without a match, it still shows the cached plan bars but does not estimate runway or compare local use to that login's Fable and Mythos cap.
+- `/4ge:design`, `/4ge:onboard` and `/4ge:reconcile` load their instructions directly instead of trying to start skills that cannot be invoked by the model. When design mode is unclear, `/4ge:design` uses a native picker for the available modes. Command hints in the plugin manifest now match the command files.
+- AISLE startup labels an unsigned hook-pin manifest as integrity unverified, even when its file hashes match. A hash mismatch still blocks verification; an absent signature alone remains a warning.
+
+### Security
+- The tool history, feedback queue and accounting hooks redact sensitive text from commands, errors, output previews, read snippets and search patterns before truncating and storing those fields. Where redaction cannot run, those previews store a placeholder instead of raw text. The hooks also check the types of incoming data and saved state before using them.
+- Accounting now redacts tracked read paths, search folders and stored agent model and service-tier text. It skips path tracking when a path cannot be redacted or exceeds the tracking limit, and ignores events with a malformed caller ID.
+
+## [2.11.15] - 2026-11-13
+
+The DFE analyzers no longer load the reviewed project's own TypeScript unless you allow it, the update notice is acknowledged per project, and the statusline's error checks, alerts and insight text now keep each session's data to that session.
+
+### Changed
+- The DFE analyzers (`ast-analyzer`, `complexity-scorer`, `call-graph`) no longer load TypeScript from the project under review by default. That copy is code from the checkout being reviewed, and loading it ran that code as you. Without a switch they report TypeScript unavailable (`status: "unavailable"`, exit 3). The result's next step tells the reader, which may be an agent, to report the tool as unavailable and not to set a switch itself, and it names the two switches the operator can set:
+  - `FORGE_DFE_TYPESCRIPT=<absolute folder>` loads TypeScript from that package folder. The folder must lie outside the checkout under review, and so must the file it loads: as written, after symlinks are resolved, and by folder identity where the filesystem reports one, so a second spelling of a folder on a case-insensitive drive is refused too; a second mount of the same volume with a different device number is not caught. The checkout is the outermost folder at or above the project, as written or with symlinks resolved, that holds a `.git` entry, else the project folder, so with no `.git` entry anywhere above the project the switch can point at a TypeScript elsewhere in the same tree. A submodule, or a linked worktree whose folder sits inside its main repository's folder, counts as part of the repository that holds it, so a TypeScript inside an enclosing repository is refused. The loader checks parent folders only and does not follow a `.git` file's `gitdir:` pointer, so a linked worktree outside its main repository's folder does not include that repository. A value that is empty, relative, inside the checkout, or does not load gives `status: "error"`, exit 2, with no fallback. A variable that is present but empty counts as set.
+  - `FORGE_DFE_TRUST_PROJECT_TS=1` loads the project's own copy, as 2.11.14 did. Only the value `1` turns it on. When both switches are present, `FORGE_DFE_TYPESCRIPT` wins.
+  - Only the operator should set a switch, in the shell before launching the session, never in the reviewed checkout's settings, and only for a checkout they trust: a checkout opened as the session's own project can set process variables and hooks through its own settings file. A switch holds for the whole session, so it stays on for a later review of another checkout in that session.
+  - The default loads no TypeScript from the checkout; it does not make an untrusted checkout safe to review. The review still runs git inside the checkout. Do not run it on an untrusted checkout outside isolation.
+  - The `typescript` field of a result now includes `source`: `path` or `project`. The `dfe-review` skill and the `dfe-artifacts`, `dfe-existence`, `dfe-runtime` and `dfe-security` agents describe the new default and tell agents never to set either switch themselves. With `FORGE_DFE_TRUST_PROJECT_TS=1`, a missing or broken project TypeScript no longer tells the reader to run `npm install`: the next step says not to install packages or change a switch, and leaves the install to the operator.
+- `diff-scoper` now sets the DFE scope for `--staged`, `--unstaged` and the empty argument as well as `--ref` and `--base`; the `dfe-review` skill and `/4ge:dfe` ran plain `git diff` for those three before. It runs git without a shell, with options against the programs a reviewed checkout can make git run:
+  - It turns off an external diff, a textconv driver and an fsmonitor hook (`-c core.fsmonitor= -c diff.external= --no-ext-diff --no-textconv`), and the checkout's git hooks (`-c core.hooksPath=/dev/null`): a diff against the work tree can rewrite the index, and an index write runs the `post-index-change` hook.
+  - It shows a changed submodule only as its old and new commit, in place of the inline submodule diff that a second git run inside the submodule would produce without these options, and it does not check submodule work trees (`--submodule=short --ignore-submodules=dirty`). No test covers a submodule.
+  - It gives git `GIT_ALLOW_PROTOCOL=none`, so a partial clone's fetch of a missing object cannot reach a remote or run the program that would connect to one; in an honest partial clone, a diff that needs a missing object now fails and the result says `complete: false`. It also sets `GIT_NO_LAZY_FETCH=1`, which newer git reads to skip that fetch (git 2.43 does not).
+  - It puts `--end-of-options` before the diff target and `--` after it, so a ref stays a revision when a file has the same name (this needs git 2.24 or newer), and it refuses a ref that starts with `-`, which git would read as an option.
+  - Git filters (a clean filter, for one) and other git settings of the reviewed checkout can still run programs, and the skill's `all` target still runs plain `git ls-files`, so the isolation advice above stands.
+  - For code that calls `scope()` directly: it takes `opts.execFile` `(file, args, options)` in place of `opts.exec`, which is now ignored, and `opts.mode` (`'staged'` or `'unstaged'`), which takes no ref or base.
+- The update notice now posts at session start in an installed plugin, and its acknowledgement is kept per project, in `_runs/os/.companion-ack.json` under the project folder (`CLAUDE_PROJECT_DIR`, else the current folder). `COMPANION_ACK_PATH` still overrides it. In 2.11.14 an installed plugin's session start loaded the notice check from the plugin's data folder, which holds no copy of the plugin's version file, so the check found no version and the notice never posted; the acknowledgement path came from the module's own location, so `/hud` wrote it beside the plugin cache, in a file shared by every project. Session start now reads the version from the plugin folder (`CLAUDE_PLUGIN_ROOT`) when no version file sits beside the module, and session start and `/hud` both use the project's file. After this update, each project shows the notice at session start until it is acknowledged in that project. The old shared file is no longer read and is not deleted. For code that uses the module: `ACK_PATH` is no longer exported; call `ackPath(opts)`, which takes `{ projectRoot }`.
+
+### Fixed
+- The statusline's error checks now see failed tool calls. Claude Code reports a failed call through the `PostToolUseFailure` hook event, and the hook that records tool calls ran only on `PostToolUse`, so no failed call was recorded as an error. The plugin now also runs that hook (`hud-reactive`) on `PostToolUseFailure`, for main-session calls of the nine tools in its matcher (`Write`, `Edit`, `Bash`, `Agent`, `Task`, `Read`, `Grep`, `Glob`, `Skill`); failed calls of other tools, and calls made inside subagents, are not recorded. The plugin now wires 23 hook commands, up from 22. A failed call that was not a user interrupt is recorded as an error and goes through the tool-history anomaly checks, and it raises none of the named companion events that a successful call can. Any failed call of those tools, an interrupt included, still does what every tool call does: it keeps the statusline's animations running, refreshes its git state and signals the companion's tool-running state. With the anomaly row on, a failed call that trips no tool-history check also clears that session's alert, including one that came from the session's state. Claude Code reports every non-zero Bash exit as a failed call, so one case is not counted: exit code 1 from a probe, a command that answers yes or no through its exit code (`grep`, `egrep`, `fgrep`, `zgrep`, `rg`, `test`, `[`, `[[`, `diff`, `cmp`, `git grep`, and `git diff` with `--quiet` or `--exit-code`). The probe must be the command's last step, and anything joined before it with `&&` must also be a probe or a `cd` that did not fail. Every other failed call of those tools counts, including a failing test run (also exit 1) and a probe that exits 2 or higher. The check reads only the command's text, so a command that stops early under `set -e` or `pipefail` but ends with a probe is not counted either.
+- Two sessions' anomaly alerts no longer overwrite each other on ordinary writes. The anomaly file now keeps one entry per session, drops entries older than 10 minutes and holds at most 64 sessions, and a session that clears its alert removes only its own entry. The file is not locked, so two writes in the same instant can still drop one session's entry until that session's next tool call. An alert written with no session id keeps the single-record form and shows in any session that has no alert of its own. An alert left by 2.11.14 that carries a session id moves into that session's entry on the next write, and other sessions no longer show it. A session id that is not a UUID is cut to letters, digits and hyphens, at most 64 characters, wherever it names a session's entry. The 5-minute limit on repeating an alert type now counts per session, and it also applies to alerts raised from a tool call that produced no companion event.
+- Starting a session no longer clears other sessions' tool-call history. Session start clears only that session's entries, or, with no session id, only the entries recorded without one.
+- The opt-in hud-x statusline's insight text is now cached per session (`_runs/os/hud-x/insight-cache-<session id>.json`), so one session's insight no longer shows in another session. A per-session cache file older than 48 hours is removed when a session writes its first one. With no session id, the shared `insight-cache.json` is used as before. The insight rotation is kept per session as well (`bySession` in `_runs/os/.companion-insights.json`), the 48-hour cleanup covers old `uptime-<session id>.json` files and old insight caches alike, and expired per-session alert throttle keys are dropped from `_runs/os/hud-last-reactive.json` on each write.
+- The plugin manifest's hints for `/4ge:usage` and `/4ge:board` now match the command files: `/4ge:usage` lists `screen` and `--state`, and `/4ge:board` lists `--root <dir>`. The manifest's `/4ge:usage` description now names the usage screen.
+- The forge-shipper agent's instructions now name the per-session handoff `_runs/HANDOFF-S{N}.md`, with the frame number N given by the lead, instead of updating a root `HANDOFF.md`. When the dispatch gives no N, the agent asks the lead for it and never writes a root `HANDOFF.md`. This matches the forge skill's ship phase.
+
+## [2.11.14] - 2026-11-12
+
+`/4ge:board` draws this session's status board, `/4ge:usage` opens on a one-screen usage view, a prompt guard blocks prompts that carry credentials, and the statusline keeps the 7-day usage in view, keeps each session's messages and alerts to that session, and renders less often.
+
+### Added
+- `/4ge:board` draws this session's status board in colour on the terminal. `--plain` drops the colour, `--json` prints the checked board, and `--sid`, `--file`, `--width` and `--root` choose another board or width. It reads the board file that the separate status-board mod writes; nothing in 4ge writes that file. A session with no board gets one line saying so, never another session's board; with no session id known, it draws the newest board. (Command count 39 → 40.)
+- Without `--width`, `/4ge:board` takes its width from `COLUMNS` when that holds 20 to 400. It draws without colour when `NO_COLOR` is not empty or `TERM` is `dumb`.
+- The board renderer, `bin/status-board.cjs`, draws a board from JSON on stdin. `--schema` describes the input, including the two short forms that only this renderer reads, and `bin/examples/status-board.example.json` is a sample.
+- `/4ge:usage` with no arguments opens a one-screen view: plan bars for the 5-hour window and the week with their resets, the Fable and Mythos share of the week's estimated cost against a 50% cap, when the window and the week will run out at the current burn, the week by session role and by account, a daily sparkline and a per-model bar. The account split shows only when sessions that record one account hold at least 99% of the week's estimated cost. `/4ge:usage screen` without `--color` is plain, a non-empty `NO_COLOR` turns the colour off, and `/4ge:usage screen --json` prints the data. The plan bars and the run-out estimate show only when the plan-usage cache file below is present. The run-out estimate needs a current plan read above 0%, local use in the window before that read, and use in the active 5-hour block. The run-out estimate counts the spend made since the plan figure was read.
+- `FORGE_USAGE_ACCOUNT_LABELS` can name a local JSON file that maps account ids to labels on the `/4ge:usage` screen. Without it, the screen shows each account as the first 8 characters of its id. If the file does not load, the screen prints a warning and shows the ids.
+- `/4ge:usage blocks` shows the plan's real 5-hour and weekly use beside the local 5-hour billing blocks. It reads them from a plan-usage cache file, `_runs/os/usage-state.json` in the project (or `--state <path>` / `FORGE_USAGE_STATE`). 4ge does not write that file; without it the plan line says plan usage is unavailable. It only reads that cache; it never calls the usage API or reads credential contents.
+- In a linked git worktree with no plan-usage cache file of its own, the `/4ge:usage` screen reads the main checkout's copy if one exists. It does this only without `--state` or `FORGE_USAGE_STATE`. The screen marks a plan read from that copy `(main checkout copy)`. Without `--state` or `FORGE_USAGE_STATE`, `/4ge:usage blocks` reads only the project's own file.
+- A prompt guard blocks a prompt that contains a credential-shaped string, such as an API key, token or private key, before the model sees it. No 4ge setting turns it off. It does not scan a `/secret` capture prompt. If it cannot read the prompt or its pattern file, it blocks the prompt. It cannot block until the first session start has copied the plugin's data folder.
+- An optional agent allowlist. With `"enforceApprovedAgents": true` in the project's `.4ge/config.json`, an Agent or Task call may start only Claude's built-in agents, the agents shipped with 4ge, and agent files in the project's or your home `.claude/agents` folder. It is off by default.
+- The statusline can draw a coloured role badge after the context readout. The colours come from `hud.roleBadge` in `.4ge/config.json`, and with no such setting, or no colour there for the session's role, no badge is drawn. The role comes from the session's launch role or its name, and a session with no readable role gets no badge. On a narrow terminal the badge is shortened or dropped before the context readout is.
+- The statusline draws Fable 5.2 in its own pink-to-mint colours and Mythos 5.2 in yellow-to-pink colours. Other Fable and Mythos versions keep their colours.
+
+### Changed
+- Statusline row 1 no longer shows the 5-hour usage. An extra row lower down, such as a rate-limit alert, can still show it. The 7-day usage and its reset countdown sit at the end of row 2. On a narrow terminal the countdown drops only when row 2 cannot hold it beside the 7-day usage alone. The statusline cuts the 7-day usage to fit but never drops it. A branch name too long for row 2 is now cut with `…` before 7d instead of being dropped. With fewer than two columns of room, it still drops.
+- A companion message or insight now takes row 3, so rows 1 and 2 keep the model, context, git and usage data. In the default statusline, messages and insight rotation are kept per session when the session id is available. A message raised for one session never shows in another session's statusline. A message posted with no session id still shows in every session's statusline.
+- Statusline row 2 no longer shows the ahead and behind arrows. The git-status zone and the full HUD still show them.
+- The statusline renders less often. A frame less than 6 seconds old is reused while the statusline command and the environment variables it checks stay the same. They include the terminal size and the colour variables. While a session's render runs, other polls get the last frame if it is under a minute old and matches that command and those variables. Otherwise, or once that render is 15 seconds old, they render too.
+- The forge skill's ship-phase, park and cancel steps now name `_runs/HANDOFF-S<N>.md` for the current session number as the handoff, and park and cancel add to it instead of replacing it.
+- The `cc-update` skill now ends by landing its audit: a signed commit, push and pull request from a branch made from `origin/main`, frozen on the diff hash. With `--dry-run` it stops before that step.
+- The fix-* skills that have a domain vocabulary doc, and five of the plugin's agents, now say to read that doc before the first edit. Nothing loads it for them.
+- The vendored Agentic OS is re-synced with the rig: the harness-gate baseline moves from 2.1.309 to 2.1.322 and adds one gate row (`tengu_proud_honey`, expected off); `rig-mode-brief`, `rig-mode-policy`, `closeout-tripwire` and `feedback-ratchet` carry the rig's fixes; `vendor/os-manifest.json` records the hashes.
+
+### Fixed
+- When Claude Code leaves out the 5-hour or 7-day rate, the HUD keeps it empty instead of reading it as 0%, and the HUD's context zone shows `rate: --` for a missing 5-hour rate.
+- An anomaly alert from another session no longer shows in this session's statusline. An alert recorded with no session id still shows in every session's statusline. A command counts as an error only when the tool reports one, not when its output merely contains "fail" or "ERR". A test run counts as failed only when the tool reports an error or the test runner reports a failure.
+- With a known session id, companion messages about the current work and the anomaly checks now read only that session's tool calls, not every session's.
+- `/4ge:usage` prices Fable 5.2 at its own rate ($8 input, $40 output and $0.20 cache reads per million tokens) instead of Fable 5's. The cache-write rates are assumed.
+- The checkpoint hook does less work at each stop: it reads only the end of its spawn log and compares the last commit tree to tree instead of against the working tree.
+- `/4ge:4ge adopt skill <name>` could delete the whole project folder: it removed the folder that holds the recorded file but checked only the file, so a hand-edited record that pointed at `<project>/SKILL.md` removed the project. Adopt now removes only that skill's own folder under `.claude/skills/`. When a record's path is missing or malformed, or a skill record's path points anywhere else, adopt refuses, deletes nothing and keeps the record.
+- `/4ge:blueprint update` (and setup) no longer overwrites existing skill files or `.claude/CLAUDE.md` when `--force` is not given, and never writes a skill file or `.claude/CLAUDE.md` that the manifest marks as ejected, even with `--force`. The fix is in the Blueprint `lib/` installers, which are not bundled with the marketplace plugin, so a project's own `lib/` copy must be updated; only the updated `/4ge:blueprint` command text ships in this release.
+
+## [2.11.13] - 2026-10-24
+
+The DFE toolkit now runs from an installed plugin copy, SessionStart finishes the plugin's data copy before any consumer starts, an observe-only native Mod ships beside the classic hooks, and background git calls no longer flash a console window on Windows.
+
+### Fixed
+- **The DFE analyzers failed at load from an installed plugin.** The four DFE minion agents ran the analyzers by repo-relative path (`node lib/dfe/...`), and the analyzers required TypeScript from the plugin's own location, which the public unit does not ship. From an installed copy the path resolved against the user's project and `require('typescript')` threw; inside this project's own checkout the repo's own TypeScript masked both gaps. New `lib/dfe/typescript-loader.cjs` takes TypeScript only from the project under review (nearest `node_modules` upward; never the plugin location, `NODE_PATH` or the global folders). `ast-analyzer`, `complexity-scorer` and `call-graph` load it lazily per project, accept `--project`, and return a structured result instead of throwing: top-level results carry `status` and `typescript`, per-file shapes and exports are unchanged, and the CLIs exit 0 ok, 2 error, 3 unavailable. A file that cannot be read is an error, not a silent skip; a bare `--project` exits 1; only successful loads are cached. The `dfe-review` skill resolves the toolkit directory from `CLAUDE_PLUGIN_ROOT` and writes it and the project directory into the minion brief; `dfe-artifacts`, `dfe-existence`, `dfe-runtime` and `dfe-security` run the toolkit only from that path, report toolkit coverage, and mark a CLEAN verdict without coverage as reasoning-only. The loader, the skill and the agents name the trust boundary: the toolkit loads the reviewed project's own TypeScript, the same trust as `npx tsc` there, so it is not run on an untrusted checkout outside isolation.
+- **SessionStart consumers could start before the plugin's data copy was complete.** Claude Code runs the hooks in a SessionStart array concurrently, so `os-boot`, `file-integrity-guard`, `whats-new`, `telemetry-session` and `license-refresh` could read `CLAUDE_PLUGIN_DATA` while `sync-to-data` was still copying into it. `hooks/hooks.json` now runs one SessionStart entry, `hooks/session-start.cjs` (35 s), which completes the copy and then launches the five consumers with their original timeouts from `hooks/session-start.json`. `sync-to-data.cjs` stages each changed file beside its destination and renames it into place, sweeps stale stage files, re-checks source freshness, and exits 1 when the copy is incomplete or either env var is unset, in which case the consumers are skipped and the error is reported; a consumer failure stays visible while the context from the others is kept.
+- **Background git calls flashed a console window on Windows.** The three `execFileSync` git calls in `lib/smart-order.cjs` now pass `windowsHide: true`. Arguments, cwd, env, timeouts, stdio and exit handling are unchanged.
+
+### Added
+- **An observe-only native Mod under `hooks/mod/`.** `hooks.json` registers `mod/register.tsx` beside the unchanged classic hooks. `/4ge-ops`, entered by a person in the composer or a Remote Control bridge, opens a read-only pane of activity observed since the Mod loaded (attempted tool calls and agent spawns, token usage once a measurement exists); it keeps 128 recent rows and renders eight. The Mod registers no tool and cannot launch agents, make model calls, approve permissions, write files, spawn processes, change configuration or start network services. Prompts, models, tool arguments and results, transcripts, raw ids and exception text are not retained. No pane opens at startup and no polling timer is registered; canonical file reads happen only on a human-requested placement or refresh. Details and limits: `hooks/mod/README.md`.
+
+### Changed
+- **`/4ge:decide` appends through `scripts/decide.cjs`.** The command no longer echoes a hand-built JSON line with a typed timestamp into `_runs/.decisions.jsonl`; the script stamps `ts` from the clock, derives `authority` from `--by`, mints the row id and prints it, and the confirmation line carries that id. Internal surface: the script lives in this project's own repository, so the command works only there; it is not part of the public API.
+- **The `dfe-review` skill brief names the toolkit.** The lead resolves the toolkit path and the project root before fan-out and writes both into a new "Toolkit" section of the minion brief; minions never resolve the plugin root themselves.
+- **The `cc-update` skill** gains the binary-and-gate evidence step (ELF diff, help and hook-event capture, `harness-gate-check` from a session on the new binary), the fresh-worktree `npm ci` and jsdom note, and the MEMORY.md-anchor rule (report a missing anchor; never invent the line).
+- **The vendored Agentic OS carries the rig-mode gate services and a CC 2.1.309 harness-gate baseline.** `vendor/lib/os/services/` gains `continuity-reads.cjs`, `rig-mode-brief.cjs`, `rig-mode-policy.cjs` and `sentinel-catchup.cjs`, `vendor/lib/os/registry/plugin-allowlist.json` is new, and `harness-gate-baseline.json` moves from 2.1.302 to 2.1.309 with no gate expectation changed; `vendor/os-manifest.json` records the hashes. No plugin command reads these files; the copy ships with the vendored Agentic OS and stays in sync with the rig's.
+
 ## [2.11.12] - 2026-10-19
 
 The plugin's `/secret` hook now fails closed and no longer steps aside for a project hook. The statusline answers unchanged polls from a per-session cache and draws its trends and transcript activity from its own session only. `/4ge:lint` leaves advisory checks out of its rates, and `/4ge:usage` prices Sonnet 5.5 cache reads and Haiku 5.5 at updated rates.

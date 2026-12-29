@@ -158,8 +158,8 @@ describe('a rate tier the stdin did not carry is absent, never 0', () => {
     expect(state.session.rateLimitHistory).toHaveLength(1);
     expect(state.session.rateLimitHistory[0].fiveHour).toBe(81);
     expect(state.session.rateLimitHistory[0]).not.toHaveProperty('sevenDay');
-    // The row-1 figure keeps its defaulted 0 (hud-data-loader.test.js pins it).
-    expect(state.session.rateLimits.sevenDay).toBe(0);
+    // The absent tier stays null in the row figures too (hud-data-loader.test.js pins it).
+    expect(state.session.rateLimits.sevenDay).toBeNull();
   });
 
   it('keeps an absent tier absent through the canonical state', () => {

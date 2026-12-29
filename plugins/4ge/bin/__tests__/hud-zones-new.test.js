@@ -389,6 +389,17 @@ describe('hud-zone-badges — BADGE_DEFS', () => {
 
 describe('hud-zone-badges — loadBadges / saveBadges / earnBadge', () => {
   const mod = () => requireFresh(path.resolve(__dirname, '../hud-zone-badges.cjs'), 'hud-zone-badges');
+  // BL-1361: each test gets its own mkdtemp folder instead of a Date.now() name in
+  // the shared tmpdir, so two suites running at once never write or unlink the
+  // same file. The folder is removed even when an assertion throws.
+  const withTmpFile = (fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-badges-'));
+    try {
+      return fn(path.join(dir, 'badges.json'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
 
   it('loadBadges returns default state for non-existent file', () => {
     const { loadBadges } = mod();
@@ -397,32 +408,32 @@ describe('hud-zone-badges — loadBadges / saveBadges / earnBadge', () => {
   });
 
   it('loadBadges returns default state for malformed JSON', () => {
-    const tmpFile = path.join(os.tmpdir(), `badges-test-${Date.now()}.json`);
-    fs.writeFileSync(tmpFile, 'not-valid-json');
-    const { loadBadges } = mod();
-    const result = loadBadges(tmpFile);
-    expect(result).toEqual({ earned: {}, newThisSession: [] });
-    fs.unlinkSync(tmpFile);
+    withTmpFile((tmpFile) => {
+      fs.writeFileSync(tmpFile, 'not-valid-json');
+      const { loadBadges } = mod();
+      const result = loadBadges(tmpFile);
+      expect(result).toEqual({ earned: {}, newThisSession: [] });
+    });
   });
 
   it('loadBadges reads earned badges from valid file', () => {
-    const tmpFile = path.join(os.tmpdir(), `badges-test-${Date.now()}.json`);
-    const data = { earned: { 'forge-master': '2026-04-07T00:00:00Z' }, newThisSession: [] };
-    fs.writeFileSync(tmpFile, JSON.stringify(data));
-    const { loadBadges } = mod();
-    const result = loadBadges(tmpFile);
-    expect(result.earned['forge-master']).toBe('2026-04-07T00:00:00Z');
-    fs.unlinkSync(tmpFile);
+    withTmpFile((tmpFile) => {
+      const data = { earned: { 'forge-master': '2026-04-07T00:00:00Z' }, newThisSession: [] };
+      fs.writeFileSync(tmpFile, JSON.stringify(data));
+      const { loadBadges } = mod();
+      const result = loadBadges(tmpFile);
+      expect(result.earned['forge-master']).toBe('2026-04-07T00:00:00Z');
+    });
   });
 
   it('saveBadges writes state to disk', () => {
-    const tmpFile = path.join(os.tmpdir(), `badges-save-${Date.now()}.json`);
-    const { saveBadges, loadBadges } = mod();
-    const state = { earned: { 'test-green': '2026-04-07T00:00:00Z' }, newThisSession: ['test-green'] };
-    saveBadges(tmpFile, state);
-    const loaded = loadBadges(tmpFile);
-    expect(loaded.earned['test-green']).toBeDefined();
-    fs.unlinkSync(tmpFile);
+    withTmpFile((tmpFile) => {
+      const { saveBadges, loadBadges } = mod();
+      const state = { earned: { 'test-green': '2026-04-07T00:00:00Z' }, newThisSession: ['test-green'] };
+      saveBadges(tmpFile, state);
+      const loaded = loadBadges(tmpFile);
+      expect(loaded.earned['test-green']).toBeDefined();
+    });
   });
 
   it('earnBadge returns true and stamps timestamp', () => {

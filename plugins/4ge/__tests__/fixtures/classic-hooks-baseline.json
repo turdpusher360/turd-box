@@ -1,0 +1,99 @@
+{
+  "Stop": [
+    {
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/telemetry-session.cjs\"", "timeout": 5 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/checkpoint-buddy.cjs\"", "timeout": 5 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/hud-state-clear.cjs\"", "timeout": 3 }
+      ]
+    }
+  ],
+  "PreToolUse": [
+    {
+      "matcher": "Agent",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/forge-prompt-lint.cjs\"", "timeout": 5 }
+      ]
+    },
+    {
+      "matcher": "Agent|Task",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/enforce-approved-agents.cjs\"", "timeout": 5 }
+      ]
+    },
+    {
+      "matcher": "Agent|Workflow",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/sonnet-overflow-guard.cjs\"", "timeout": 5 }
+      ]
+    },
+    {
+      "matcher": "Write|Edit",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/forge-scope-check.cjs\"", "timeout": 3 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/weasley-conflict-check.cjs\"", "timeout": 3 }
+      ]
+    }
+  ],
+  "PostToolUseFailure": [
+    {
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/rubber-duck-debugger.cjs\"", "timeout": 5 }
+      ]
+    },
+    {
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/feedback-queue-capture.cjs\"", "timeout": 5 }
+      ]
+    },
+    {
+      "matcher": "Write|Edit|Bash|Agent|Task|Read|Grep|Glob|Skill",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/hud-reactive.cjs\"", "timeout": 5 }
+      ]
+    }
+  ],
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/secret-redact.cjs\"", "timeout": 5 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/aisle-prompt-guard.cjs\"", "timeout": 5 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/prompt-scaffolder.cjs\"", "timeout": 3 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/hud-message-refresh.cjs\"", "timeout": 2 }
+      ]
+    }
+  ],
+  "PostToolUse": [
+    {
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/forge-heartbeat.cjs\"", "timeout": 3 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/os-accounting.cjs\"", "timeout": 5 },
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/weasley-heartbeat.cjs\"", "timeout": 3 }
+      ]
+    },
+    {
+      "matcher": "Write|Edit",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/file-integrity-guard.cjs\"", "timeout": 10 }
+      ]
+    },
+    {
+      "matcher": "Write|Edit",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/dfe-post-edit.cjs\"", "timeout": 3 }
+      ]
+    },
+    {
+      "matcher": "Bash",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/file-integrity-guard.cjs\"", "timeout": 10 }
+      ]
+    },
+    {
+      "matcher": "Write|Edit|Bash|Agent|Task|Read|Grep|Glob|Skill",
+      "hooks": [
+        { "type": "command", "command": "node \"${CLAUDE_PLUGIN_DATA}/hooks/hud-reactive.cjs\"", "timeout": 5 }
+      ]
+    }
+  ]
+}

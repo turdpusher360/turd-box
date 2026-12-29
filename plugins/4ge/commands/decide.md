@@ -27,20 +27,36 @@ If $ARGUMENTS is empty or fields can't be inferred, ask the user to clarify. Do 
 
 ## Append Entry
 
-Run via Bash:
+Write a row file with the Write tool, for example `_runs/<date>/<who>/row.json`:
 
-```bash
-echo '{"ts":"<ISO timestamp>","decision":"<what>","chose":"<X>","over":"<Y>","reason":"<why>"}' >> _runs/.decisions.jsonl
+```json
+{ "by": "<who ruled>", "topic": "<decision>", "decision": "chose <X> over <Y> because <reason>", "order": "open" }
 ```
 
-Use `new Date().toISOString()` for the timestamp. Escape any quotes in field values.
+`order` is needed when `by` starts with `operator`. It says what became of the order in this row:
+`open`, `running: <who>`, `landed: <repo>@<commit>`, `done: <file or URL>` or `none: <why this row holds no order>`.
+Leave it out for every other row. Then run via Bash:
+
+```bash
+node scripts/decide.cjs --who <lead-or-lane id> --sn <active frame number> < <row file>
+```
+
+The script stamps `ts` from the clock, derives `authority` from `by` (operator, lead, og, codex, desktop), mints the row id `S<sn>.<who>.<n>` and prints `<id> <ts>`.
+
+To close an older order, write a row file with a mark for it:
+
+```json
+{ "by": "<your seat>", "topic": "close <id>", "decision": "done", "orders": [{ "id": "<id>", "state": "done", "proof": "<file or URL>" }] }
+```
+
+Never append with `echo`: a hand-typed or copied timestamp is exactly what the `decisions-ts-sanity` check fails on. `--sn` is the session's frame number (the S in its name or the newest decisions row).
 
 ## Confirm
 
-Print a one-line confirmation:
+Print a one-line confirmation using the id the script printed:
 
 ```
-[DCD] Decision logged: <decision> (chose <X> over <Y>)
+[DCD] Decision logged: <id> — <decision> (chose <X> over <Y>)
 ```
 
 Do not print the full JSON. Do not summarize the reason.

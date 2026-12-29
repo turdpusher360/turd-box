@@ -211,7 +211,8 @@ describe('renderStrip model-specific faces', () => {
 // Statusline model label (renderStatusLine row 1). The Fable and solid-family
 // literals were pinned from the renderer as it stood before the Mythos and
 // Opus 5.5 labels (S706), so any refactor of the label path must keep them
-// byte-identical. The Mythos and Opus 5.5 literals are the operator's S706 picks.
+// byte-identical. The Mythos and Opus 5.5 literals are the operator's S706 picks;
+// the Opus 5.6 literal is the model's own choice, which the operator asked it to make (S795).
 // A literal here changes only on an operator-picked restyle.
 describe('renderStatusLine model label', () => {
   const MOCK_HEALTHY = path.resolve(__dirname, '../mocks/healthy.json');
@@ -252,6 +253,27 @@ describe('renderStatusLine model label', () => {
     );
   });
 
+  // The aurora literals are the S788 operator-asked restyle of Fable 5.2.
+  it('renders Fable 5.2 as a static pink-to-mint aurora run, with or without the [1m] suffix', () => {
+    const aurora = `${c(199, 'f')}${c(171, 'a')}${c(135, 'b')}${c(99, 'l')}${c(63, 'e')} ${c(39, '5')}${c(45, '.')}${c(49, '2')}${RST}`;
+    expect(renderFor('claude-fable-5-2')).toContain(aurora);
+    expect(renderFor('claude-fable-5-2[1m]')).toContain(aurora);
+    expect(renderFor('claude-fable-5-2')).not.toContain(c(196, 'f'));
+    // Idle renders stay byte-identical (freeze invariant): the run never shifts.
+    expect(renderFor('claude-fable-5-2')).toBe(renderFor('claude-fable-5-2'));
+  });
+
+  // The 5.2 runs match the parsed version exactly: a dated 5-2 id gets the run,
+  // and 5.20 is another version, so it keeps its family's older label.
+  it('gives the 5.2 runs to dated 5-2 ids and keeps 5.20 on the older labels', () => {
+    expect(renderFor('claude-fable-5-2-20261101')).toContain(c(199, 'f'));
+    expect(renderFor('claude-fable-5-20')).toContain(c(196, 'f'));
+    expect(renderFor('claude-fable-5-20')).not.toContain(c(199, 'f'));
+    expect(renderFor('claude-mythos-5-2-20261101')).toContain(c(227, 'm'));
+    expect(renderFor('claude-mythos-5-20')).toContain(c(196, 'm'));
+    expect(renderFor('claude-mythos-5-20')).not.toContain(c(227, 'm'));
+  });
+
   it('keeps Fable 5 (single-part version) on the same rainbow', () => {
     expect(renderFor('claude-fable-5')).toContain(
       `${c(196, 'f')}${c(208, 'a')}${c(226, 'b')}${c(46, 'l')}${c(51, 'e')} ${c(27, '5')}${RST}`,
@@ -279,11 +301,40 @@ describe('renderStatusLine model label', () => {
     expect(renderFor('claude-mythos-5')).toContain(`${c(27, 's')}${RST} ${c(196, '5')}${RST}`);
   });
 
+  // The solar literals are the S788 operator pick for Mythos 5.2.
+  it('renders Mythos 5.2 as a static yellow-to-magenta solar run, with or without the [1m] suffix', () => {
+    const solar = `${c(227, 'm')}${c(221, 'y')}${c(215, 't')}${c(209, 'h')}${c(203, 'o')}${c(197, 's')} ${c(198, '5')}${c(199, '.')}${c(200, '2')}${RST}`;
+    expect(renderFor('claude-mythos-5-2')).toContain(solar);
+    expect(renderFor('claude-mythos-5-2[1m]')).toContain(solar);
+    // Not the S706 label: no rainbow family word, no solid red version.
+    expect(renderFor('claude-mythos-5-2')).not.toContain(c(196, 'm'));
+    expect(renderFor('claude-mythos-5-2')).not.toContain(c(196, '5.2'));
+    // Idle renders stay byte-identical (freeze invariant): the run never shifts.
+    expect(renderFor('claude-mythos-5-2')).toBe(renderFor('claude-mythos-5-2'));
+  });
+
   it('renders Opus 5.5 as a static gold-to-amber run, with or without the [1m] suffix', () => {
     const gold = `${c(220, 'o')}${c(214, 'p')}${c(178, 'u')}${c(172, 's')} ${c(220, '5')}${c(214, '.')}${c(178, '5')}${RST}`;
     expect(renderFor('claude-opus-5-5')).toContain(gold);
     expect(renderFor('claude-opus-5-5[1m]')).toContain(gold);
     expect(renderFor('claude-opus-5-5')).not.toContain(c(117, 'opus'));
+  });
+
+  it('renders Opus 5.6 as a static emerald-to-snow run, bare, with [1m] or with a dated suffix', () => {
+    const evergreen = `${c(35, 'o')}${c(42, 'p')}${c(48, 'u')}${c(85, 's')} ${c(121, '5')}${c(158, '.')}${c(194, '6')}${RST}`;
+    expect(renderFor('claude-opus-5-6')).toContain(evergreen);
+    expect(renderFor('claude-opus-5-6[1m]')).toContain(evergreen);
+    expect(renderFor('claude-opus-5-6-20261201')).toContain(evergreen);
+    // Not the 5.5 gold run and not the solid opus color.
+    expect(renderFor('claude-opus-5-6')).not.toContain(c(220, 'o'));
+    expect(renderFor('claude-opus-5-6')).not.toContain(c(117, 'opus'));
+    // Idle renders stay byte-identical (freeze invariant): the run never shifts.
+    expect(renderFor('claude-opus-5-6')).toBe(renderFor('claude-opus-5-6'));
+  });
+
+  it('keeps Opus 5.60 and 4.8 on the solid color', () => {
+    expect(renderFor('claude-opus-5-60')).toContain(c(117, 'opus 5.60'));
+    expect(renderFor('claude-opus-4-8')).toContain(c(117, 'opus 4.8'));
   });
 });
 

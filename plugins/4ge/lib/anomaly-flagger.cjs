@@ -36,17 +36,17 @@ const PROCESS_BLOAT_MCP_COUNT     = 8;               // MCP process count high-w
 
 // ── Helpers ──
 
-/** True if a bash command string looks like it produced an error. */
-function looksLikeError(cmd) {
-  return /error|failed|fail|exception|stderr|exit code [^0]/i.test(cmd);
-}
-
 /**
- * True if an event is a tool failure marker.
- * Callers embed { isError: true } on failure entries from the ring.
+ * True if an event is a tool failure marker: { isError: true } on the ring entry.
+ * Command or output text is not evidence: a successful `grep error` or a test
+ * run piped through `grep FAIL` names an error without being one, and matching
+ * that text raised "3 error events in last 2 minutes" on clean sessions
+ * (operator report 2026-10-29). Failed calls reach PostToolUseFailure, not
+ * PostToolUse; hud-reactive is wired to both, and the ring stamps isError on a
+ * PostToolUseFailure entry that is not a user interrupt.
  */
 function isErrorEvent(e) {
-  return e.isError === true || looksLikeError(e.command || '');
+  return e.isError === true;
 }
 
 /** Safely read nested state.session.rateLimits object. */
@@ -326,14 +326,20 @@ function checkErrorRegression(events) {
   );
   // Walk chronologically: look for a pass → fail transition.
   // Vitest/jest summaries land in tool_result (captured as e.output by
-  // tool-ring.normalizeEntry); fall back to the command string for cases
-  // where the summary is echoed inline. (final-dfe M2).
+  // tool-ring.normalizeEntry); the pass check falls back to the command string
+  // for cases where the summary is echoed inline (final-dfe M2). A fail needs
+  // evidence: the isError flag, or a runner's failure marker in the output (a
+  // line led by `FAIL` or `×`, or a non-zero `N failed` count). Loose text such
+  // as a passing test named "fails closed", an `ERR_` code, or `FAIL` in the
+  // command (a grep pattern) is not a failure (HUD 1.6.8, PR #566 review P2-3).
   let sawPass = false;
   for (const e of testEvents) {
     const cmd = e.command || '';
     const output = e.output || '';
     const haystack = output + '\n' + cmd;
-    const failed = e.isError === true || /fail|FAIL|ERR|×/.test(haystack);
+    const failed = e.isError === true
+      || /^\s*(?:FAIL|×)\s/m.test(output)
+      || /\b[1-9]\d*\s+failed\b/.test(output);
     const passed  = !failed && /pass|PASS|✓|all\s+\d+\s+tests?\s+passed|Tests\s+\d+\s+passed/.test(haystack);
     if (passed) { sawPass = true; continue; }
     if (failed && sawPass) {

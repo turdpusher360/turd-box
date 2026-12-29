@@ -5,11 +5,18 @@
 //
 // Plugin-native replacement for the external `ccusage` CLI (which failed
 // `command not found` on a hard pre-dispatch burn gate). All parsing, block
-// math and pricing live in ../lib/usage-meter.cjs; this file is arg parsing +
-// plain-monospace rendering only.
+// math and pricing live in ../lib/usage-meter.cjs; the screen view's model and
+// renderer live in ../lib/usage-screen.cjs (loaded only by `screen`); this
+// file is arg parsing + report rendering.
 //
-// OUTPUT CONTRACT: plain monospace text, NO ANSI (command-surface rule, same
-// as forge-status.cjs). All costs are ESTIMATES from a local pricing config
+// OUTPUT CONTRACT: plain monospace text, NO ANSI, on every subcommand by
+// default (command-surface rule, same as forge-status.cjs). The one exception
+// is `screen --color` (the bare /4ge:usage view): 24-bit ANSI level colours,
+// listed under "Usage Screen Exception" in
+// skills/wizard-engine/references/output-format.md; NO_COLOR and --plain win.
+// gate, blocks, daily, monthly and session never emit ANSI.
+//
+// All costs are ESTIMATES from a local pricing config
 // (lib/data/model-pricing.json; override via FORGE_USAGE_PRICING) — every
 // human surface says so.
 //
@@ -19,11 +26,16 @@
 //   monthly                            per-month rollup (full history scan)
 //   session [--limit N] [--all]        per-session rollup, newest first
 //   gate                               one-line pre-dispatch burn gate
+//   screen  [--color|--plain]          one-screen view: plan bars, scarce-model
+//                                      share, runway, where the week went, days
 //
 // GLOBAL FLAGS
 //   --json          machine output
 //   --breakdown     per-model rows on any report
 //   --dir <path>    transcript root override (repeatable; default ~/.claude/projects)
+//   --state <path>  cached plan-usage state override (blocks and screen)
+//   --color         screen only: 24-bit ANSI colour (NO_COLOR wins)
+//   --plain         screen only: force plain text (the default)
 //   --now <ISO>     clock override (deterministic tests)
 //   --tz <minutes>  day-bucket offset, minutes east of UTC (default: rig-local)
 //   --all           lift default lookbacks (session/daily full history)
@@ -41,6 +53,8 @@
 // the gate's one-physical-line contract holds even against a poisoned file.
 
 const meter = require('../lib/usage-meter.cjs');
+// usage-screen.cjs is required lazily inside cmdScreen: a load failure there
+// must never reach `gate` (fail-visible exit 2 contract, see main()).
 
 const GATE_LOOKBACK_HOURS = 30; // covers the active block plus any <5h-gap chain feeding it
 const DAILY_DEFAULT_DAYS = 14;
@@ -60,8 +74,11 @@ function parseArgs(argv) {
     until: null,
     limit: null,
     dirs: [],
+    state: null,
     now: null,
     tz: null,
+    color: false,
+    plain: false,
   };
   let cmd = null;
   const errors = [];
@@ -71,7 +88,9 @@ function parseArgs(argv) {
     else if (a === '--breakdown') flags.breakdown = true;
     else if (a === '--active') flags.active = true;
     else if (a === '--all') flags.all = true;
-    else if (a === '--since' || a === '--until' || a === '--limit' || a === '--dir' || a === '--now' || a === '--tz') {
+    else if (a === '--color') flags.color = true;
+    else if (a === '--plain') flags.plain = true;
+    else if (a === '--since' || a === '--until' || a === '--limit' || a === '--dir' || a === '--state' || a === '--now' || a === '--tz') {
       const v = argv[++i];
       if (v == null) { errors.push(`${a} requires a value`); continue; }
       if (a === '--since') flags.since = normalizeDate(v, errors, a);
@@ -81,6 +100,7 @@ function parseArgs(argv) {
         if (Number.isInteger(n) && n > 0) flags.limit = n;
         else errors.push(`--limit expects a positive integer, got "${v}"`);
       } else if (a === '--dir') flags.dirs.push(v);
+      else if (a === '--state') flags.state = v;
       else if (a === '--now') {
         const t = Date.parse(v);
         if (Number.isFinite(t)) flags.now = t;
@@ -96,6 +116,12 @@ function parseArgs(argv) {
   }
   if (flags.since && flags.until && flags.until < flags.since) {
     errors.push(`--until (${flags.until}) must not be before --since (${flags.since})`);
+  }
+  if (flags.state != null && cmd !== 'blocks' && cmd !== 'screen') {
+    errors.push('--state is only valid with blocks and screen');
+  }
+  if ((flags.color || flags.plain) && cmd !== 'screen') {
+    errors.push('--color and --plain are only valid with screen');
   }
   return { cmd, flags, errors };
 }
@@ -246,6 +272,44 @@ function modelsJson(models) {
   return o;
 }
 
+function formatPlanPercent(value) {
+  return String(Number(value.toFixed(1)));
+}
+
+function formatRelativeTime(ms, roundUp) {
+  const safeMs = Math.max(0, ms);
+  const round = roundUp ? Math.ceil : Math.floor;
+  if (safeMs < 60 * 1000) return `${round(safeMs / 1000)}s`;
+  if (safeMs < meter.HOUR_MS) return `${round(safeMs / (60 * 1000))}m`;
+  if (safeMs < meter.DAY_MS) return `${Number((safeMs / meter.HOUR_MS).toFixed(1))}h`;
+  return `${Number((safeMs / meter.DAY_MS).toFixed(1))}d`;
+}
+
+function formatResetAt(iso, weekly) {
+  const stamp = new Date(iso).toISOString();
+  return weekly ? `${stamp.slice(5, 10)} ${stamp.slice(11, 16)}Z` : `${stamp.slice(11, 16)}Z`;
+}
+
+function renderReset(iso, weekly, now) {
+  const untilMs = Date.parse(iso) - now;
+  const resetAt = formatResetAt(iso, weekly);
+  return `resets ${resetAt} in ${formatRelativeTime(untilMs, true)}`;
+}
+
+function renderPlanUsage(plan, now) {
+  if (!plan.available) return `  plan usage: unavailable (${sanitizeText(plan.error)})`;
+  const renderWindow = (label, window, weekly) => {
+    if (!window) return `${label} n/a`;
+    if (window.expired) return `${label} rolled over, current use unknown`;
+    const used = Number(window.pct.toFixed(1));
+    const left = Math.max(0, Number((100 - used).toFixed(1)));
+    return `${label} ${formatPlanPercent(used)}% used (${formatPlanPercent(left)}% left), ${renderReset(window.resetsAt, weekly, now)}`;
+  };
+  return `  plan ${plan.plan === null ? 'n/a' : plan.plan} · ${renderWindow('5h', plan.fiveHour, false)}`
+    + ` · ${renderWindow('weekly', plan.sevenDay, true)}`
+    + ` · read ${formatRelativeTime(plan.ageMs, false)} ago${plan.stale ? ' · STALE' : ''}`;
+}
+
 // ---------------------------------------------------------------------------
 // Subcommands
 // ---------------------------------------------------------------------------
@@ -257,6 +321,11 @@ async function cmdBlocks(flags) {
   const scanExit = failVisibleScanExit(loaded, 'blocks');
   if (scanExit != null) return scanExit;
   const pricing = meter.loadPricing();
+  const plan = meter.readPlanUsage({
+    statePath: flags.state,
+    env: process.env,
+    now,
+  });
   const blocks = meter.identifyBlocks(loaded.entries, { now });
   let stats = blocks.map((b) => meter.blockStats(b, { now, pricing }));
   if (flags.active) stats = stats.filter((s) => s.isActive);
@@ -284,12 +353,14 @@ async function cmdBlocks(flags) {
         unpricedModels: s.unpricedModels,
         models: modelsJson(s.models),
       })),
+      plan,
       meta: jsonMeta(loaded, pricing, now),
     }, null, 2));
     return 0;
   }
 
   out('5-hour billing blocks (UTC-floored starts)');
+  out(renderPlanUsage(plan, now));
   if (!stats.length) {
     out(flags.active
       ? `  no active block — no entries in the last ${GATE_LOOKBACK_HOURS}h window`
@@ -551,13 +622,58 @@ async function cmdGate(flags) {
   return 0;
 }
 
+/**
+ * screen — the one-screen view (plan bars, scarce share, runway, where the
+ * week went, days, models). Plain text unless --color (NO_COLOR wins);
+ * --json emits the screen model. Exit codes follow the other reports.
+ */
+async function cmdScreen(flags) {
+  const screen = require('../lib/usage-screen.cjs');
+  const now = flags.now != null ? flags.now : Date.now();
+  const { plan, statePath, stateSource } = screen.readScreenPlan({ statePath: flags.state, env: process.env, now });
+  const window = screen.computeWeekWindow(plan, now);
+  const loaded = await meter.loadEntries({ dirs: flags.dirs, sinceMs: screen.screenScanSince(window, now), sessionMeta: true });
+  const scanExit = failVisibleScanExit(loaded, 'screen');
+  if (scanExit != null) return scanExit;
+  const pricing = meter.loadPricing();
+  const accountLabels = screen.loadAccountLabels(process.env);
+  const model = screen.buildScreen({
+    entries: loaded.entries,
+    sessionMeta: loaded.sessionMeta,
+    pricing,
+    plan,
+    statePath,
+    stateSource,
+    now,
+    tzOffsetMinutes: flags.tz,
+    accountLabels: accountLabels.labels,
+  });
+  if (accountLabels.error) model.accountLabelsError = accountLabels.error;
+
+  if (flags.json) {
+    out(JSON.stringify({ screen: model, meta: jsonMeta(loaded, pricing, now) }, null, 2));
+    return 0;
+  }
+  const color = flags.color && !flags.plain && !process.env.NO_COLOR;
+  for (const l of screen.renderScreen(model, { color })) out(l);
+  if (model.accountLabelsError) out(`  WARNING: ${model.accountLabelsError} (FORGE_USAGE_ACCOUNT_LABELS) — accounts shown by id`);
+  const warn = unpricedWarning([{ unpricedModels: model.total.unpricedModels }]);
+  if (warn) out(warn);
+  const diag = scanDiagnostics(loaded);
+  if (diag) out(diag);
+  for (const l of estimateFooter(pricing)) out(l);
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
 const HELP = `usage.cjs — local usage/cost analytics over Claude Code transcripts (all costs are ESTIMATES)
 
-  node plugins/4ge/bin/usage.cjs <blocks|daily|monthly|session|gate> [flags]
+  node plugins/4ge/bin/usage.cjs <screen|blocks|daily|monthly|session|gate> [flags]
+
+  screen  [--color|--plain]           one screen: plan bars, scarce share, runway, who, days, models
 
   blocks  [--active] [--limit N]      5h billing blocks; --active = gate workhorse detail
   daily   [--since D] [--until D]     per-day rollup (default last ${DAILY_DEFAULT_DAYS} days; D = YYYYMMDD)
@@ -565,7 +681,8 @@ const HELP = `usage.cjs — local usage/cost analytics over Claude Code transcri
   session [--limit N] [--all]         per-session rollup, newest first
   gate                                one-line pre-dispatch burn gate (exit 2 = transcripts unreadable)
 
-  global: --json --breakdown --dir <path> (repeatable) --all --now <ISO> --tz <minutes east of UTC>`;
+  global: --json --breakdown --dir <path> (repeatable) --all --now <ISO> --tz <minutes east of UTC>
+  blocks and screen: --state <path>`;
 
 async function main() {
   const { cmd, flags, errors } = parseArgs(process.argv.slice(2));
@@ -580,6 +697,7 @@ async function main() {
     monthly: cmdMonthly,
     session: cmdSession,
     gate: cmdGate,
+    screen: cmdScreen,
   };
   if (!cmd || !commands[cmd]) {
     errOut(cmd ? `usage.cjs: unknown subcommand "${cmd}"` : 'usage.cjs: missing subcommand');

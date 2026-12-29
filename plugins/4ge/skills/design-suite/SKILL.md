@@ -23,7 +23,26 @@ You are a contextual design orchestrator. Your job is to detect what the user is
 | docs/architecture, docker-compose, terraform, /plan | **System** |
 
 3. If mixed signals, prefer the mode with the most file matches
-4. If no clear signal, ask: "What are you designing? [UI component / API endpoint / Data model / Architecture]"
+4. If no clear signal, follow "Ask the mode" below.
+
+## Ask the mode
+
+> **Delivery rule (HARD):** Ask the mode as a native AskUserQuestion picker. Never show the modes as a text menu or a `> _` prompt.
+
+Ask the question below in one AskUserQuestion call, with the header `Design mode`. Each option line is `label: description`. Pass the label as the option label. Pass the rest, with its Warning, as the description.
+
+- If `design_suite.modes` lists modes, offer only those modes. If it lists one mode, run that mode and do not ask.
+- If the user's words name one mode, move that mode first. Move the (Recommended) mark to its label.
+- If two modes tie on file matches, put the two tied modes first. Move the (Recommended) mark to the first of them.
+- With no signal at all, keep the order below.
+
+### Ask: What are you designing?
+- UI component (Recommended): Visual mode. It builds the component in semantic HTML with Tailwind, then checks accessibility and breakpoints. Warning: it writes Tailwind classes, so a project with a different CSS system must change them.
+- API endpoint: API mode. It writes the OpenAPI contract first, then handler stubs, input validation and tests. Warning: the stubs hold no business logic, and the validation uses Zod or your own validator.
+- Data model: Data mode. It designs the entities, schema, seed data, indexes and a typed data layer. Warning: it uses UUID v7 keys and soft delete by default, so state your own key rules first.
+- Architecture: System mode. It maps dependencies and coupling, scores the trade-offs and writes an ADR. Warning: it records a decision and changes no code.
+
+Then run the Mode Workflow for the mode that the user picks.
 
 ## Mode Workflows
 

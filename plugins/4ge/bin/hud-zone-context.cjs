@@ -162,10 +162,12 @@ function renderContextZone(state, palette) {
     colorize(palette, ctxColor, `${ctx}%${ctxLabel}`),
     remLabel ? colorize(palette, 'muted', remLabel) : '',
     '  ', ctxBar, colorize(palette, 'muted', ' | ')];
-  if (session.rateLimits === 'N/A') {
+  // An absent 5h window (null; a plan with no 5h limit sends seven_day alone) shows
+  // the no-data form, never a fake 0%.
+  if (session.rateLimits === 'N/A' || !session.rateLimits || typeof session.rateLimits.fiveHour !== 'number') {
     parts.push(colorize(palette, 'muted', 'rate: '), colorize(palette, 'muted', '--'));
   } else {
-    const rate5h = Math.round((session.rateLimits && session.rateLimits.fiveHour) || 0);
+    const rate5h = Math.round(session.rateLimits.fiveHour);
     const rateBar = renderBar(rate5h, 10, palette, 70);
     const rateColor = rate5h >= 70 ? 'warn' : 'text';
     parts.push(colorize(palette, 'muted', 'rate: '), colorize(palette, rateColor, `${rate5h}%`), '  ', rateBar);

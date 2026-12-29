@@ -30,7 +30,7 @@ This pass is reasoning-only (no CJS toolkit). Focus on:
 6. `===` vs `==` errors: unintentional type coercion
 7. Error swallowing: empty catch blocks, catch that returns undefined instead of rethrowing
 
-8. Write findings to `_runs/review/dfe-logic-<YYYY-MM-DD>.md` via Bash heredoc
+8. Write findings via Bash heredoc to the exact report path your prompt names. `/4ge:dfe` passes `_runs/review/dfe-logic-$DATE.md`, where `$DATE` is the run's tag (often a timestamp such as `20260823T054453Z`), not always a plain date. Only when the prompt names no path, use `_runs/review/dfe-logic-<YYYY-MM-DD>.md`.
 
 ## Output Format
 

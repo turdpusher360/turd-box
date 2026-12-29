@@ -40,6 +40,42 @@ function writeState(state) {
   } catch { /* silent — never crash HUD */ }
 }
 
+// ── Per-session rotation ─────────────────────────────────────────────────────
+// A caller that passes its session id rotates in bySession[<id>], so one
+// session's insight never gates another's. Callers with no id (full-mode cards,
+// hud-x without a stdin session id) keep the top-level fields. Same id rule as
+// companion-state sessionKey.
+const MAX_ROTATION_SESSIONS = 64;
+
+function rotationKey(sessionId) {
+  if (typeof sessionId !== 'string') return '';
+  return sessionId.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+}
+
+function rotationSlot(persisted, key) {
+  if (!key) return persisted;
+  const bySession = persisted.bySession;
+  if (!bySession || typeof bySession !== 'object' || !Object.prototype.hasOwnProperty.call(bySession, key)) return {};
+  return bySession[key] || {};
+}
+
+function withRotation(persisted, key, entry, now) {
+  const base = { ...persisted, sessionStartAt: persisted.sessionStartAt || now };
+  if (!key) return { ...base, ...entry };
+  const prior = persisted.bySession && typeof persisted.bySession === 'object' ? persisted.bySession : {};
+  const all = {};
+  for (const k of Object.keys(prior)) {
+    if (k === rotationKey(k) && prior[k] && typeof prior[k] === 'object') all[k] = prior[k];
+  }
+  all[key] = entry;
+  const bySession = {};
+  Object.keys(all)
+    .sort((a, b) => (all[b].lastInsightAt || 0) - (all[a].lastInsightAt || 0))
+    .slice(0, MAX_ROTATION_SESSIONS)
+    .forEach((k) => { bySession[k] = all[k]; });
+  return { ...base, bySession };
+}
+
 // ── Memory cache ─────────────────────────────────────────────────────────────
 // Hub is queried via HTTP on the dev-memory hub port. All calls are best-effort:
 // if the hub is down or slow (>500ms), we skip memory insights silently.
@@ -800,7 +836,8 @@ function isEligibleByTone(rule, tone) {
 }
 
 // ── Main export ──────────────────────────────────────────────────────────────
-function getInsight(state) {
+// opts.sessionId: the rendering session; its rotation gate is its own.
+function getInsight(state, opts) {
   try {
     const { loadCompanionConfig } = require('./companion-config.cjs');
     const config = loadCompanionConfig();
@@ -815,16 +852,18 @@ function getInsight(state) {
     const memoryOn = memoryInsightsEnabled(insightCfg);
 
     const persisted = readState();
+    const key = rotationKey(opts && opts.sessionId);
+    const slot = rotationSlot(persisted, key);
     const now = Date.now();
 
     // Rotation gate: if we just showed an insight, stay quiet
-    if (persisted.lastInsightAt && (now - persisted.lastInsightAt) < rotationMs) {
+    if (slot.lastInsightAt && (now - slot.lastInsightAt) < rotationMs) {
       return null;
     }
 
     // Collect eligible rules: condition passes + tone allows + not the last shown
     const eligible = RULES.filter((rule) => {
-      if (rule.id === persisted.lastInsightId) return false;
+      if (rule.id === slot.lastInsightId) return false;
       if (rule.category === 'memory' && !memoryOn) return false; // memory gate
       if (!isEligibleByTone(rule, tone)) return false;
       try {
@@ -864,11 +903,7 @@ function getInsight(state) {
       }
       if (!text || typeof text !== 'string') continue;
 
-      writeState({
-        lastInsightAt: now,
-        lastInsightId: picked.id,
-        sessionStartAt: persisted.sessionStartAt || now,
-      });
+      writeState(withRotation(persisted, key, { lastInsightAt: now, lastInsightId: picked.id }, now));
 
       return text;
     }

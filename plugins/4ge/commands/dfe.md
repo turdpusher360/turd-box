@@ -11,13 +11,13 @@ Parse $ARGUMENTS:
 | Pattern | Target policy |
 |---------|---------------|
 | `all` | Review all tracked reviewable project files (`git ls-files`) |
-| `--staged` | Review staged files only (`git diff --cached --name-only`) |
-| `--unstaged` | Review unstaged files only (`git diff --name-only`) |
+| `--staged` | Review staged files only via `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --staged` |
+| `--unstaged` | Review unstaged files only via `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --unstaged` |
 | `--base <ref>` | Review files changed since `<ref>` via `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --base <ref>` |
 | `--ref <ref>` | Review files changed relative to `<ref>` via `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --ref <ref>` |
 | `--diagnostics` | Run diagnostics-robustness DFE using `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diagnostics-profile.cjs" .` |
 | `<file path>` | Review the specified file(s) only |
-| (empty) | Default to unstaged files (`git diff --name-only`) |
+| (empty) | Try `--unstaged` first. If no reviewable files remain, use the picker in Step 1. |
 
 Before producing any output, read `${CLAUDE_PLUGIN_ROOT}/skills/wizard-engine/references/output-format.md` for formatting rules.
 **Output components:** 3 (Finding Row), 5 (Progress Line), 8 (Status Table)
@@ -28,16 +28,31 @@ Before producing any output, read `${CLAUDE_PLUGIN_ROOT}/skills/wizard-engine/re
 
 ### Step 1: Determine file set
 
-**For `--base <ref>` or `--ref <ref>` arguments:** run `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --base <ref>` or `node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs" --ref <ref>`. Parse the JSON output (fields: `ref`, `files`, `new_deps`, `summary`). Extract `files[].path` for the reviewable file list and retain the full JSON result for use in Step 2.
+**For a bare call:** use `--unstaged` for the first scan. Keep track that the original call was bare.
+
+**For `--staged`, `--unstaged`, `--base <ref>` or `--ref <ref>`:** run the diff-scoper command from the table and parse its JSON output. If the command fails or `complete` is not `true`, report the error and stop. Take the paths from `files[].path`. Keep the full result for Step 2.
 
 **For `--diagnostics`:** fail loud before dispatch if the helper is not present: `test -f "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diagnostics-profile.cjs" || { echo "[dfe] --diagnostics requires lib/dfe/diagnostics-profile.cjs" >&2; exit 1; }`. Then run `mkdir -p _runs/review && node "${CLAUDE_PLUGIN_ROOT}/lib/dfe/diagnostics-profile.cjs" . > _runs/review/dfe-diagnostics-profile.json`. Parse that profile and expand the target list with each discovered `targets[].paths[]`. The diagnostics profile is advisory source evidence; it does not prove installed-plugin runtime, desktop launch, CI, deploy/live, or operator signoff.
 
-**For all other arguments:** run the appropriate git command from the table above to obtain a flat list of file paths.
+**For `all` or explicit paths:** obtain a flat list of file paths as specified in the table.
 
 Then filter the file list to reviewable files:
 
 - Extensions: `.ts`, `.tsx`, `.js`, `.cjs`, `.mjs`, `.jsx`, `.py`, `.go`, `.rs`, `.md`
 - Exclude: `node_modules/`, `_runs/`, generated build output, vendored third-party output
+
+If the call was bare and no reviewable files remain, ask one native AskUserQuestion picker with `multiSelect: false`. Pass the text before each colon as the label. Pass the rest, including the warning, as its description.
+
+**Ask: What should I review?**
+- Staged changes (Recommended): Use `--staged`. Warning: This skips unstaged edits and earlier commits.
+- This branch against the default branch: Use `--base <ref>`. Warning: This skips uncommitted edits and commits already on the default branch.
+- All tracked reviewable files: Use `all`. Warning: This skips untracked files and can take much longer than a diff.
+
+If the operator dismisses the picker, stop without starting a review.
+
+For the branch choice, run `git symbolic-ref --quiet --short refs/remotes/origin/HEAD`. Use the returned ref with `--base <ref>`. If the ref is unavailable, tell the operator to run `/4ge:dfe --base <ref>` with the desired base and stop. Do not guess the default branch or contact the remote.
+
+Run the selected mode through the same target resolution and filters. Keep its mode and result for the lead brief. Do not show the picker again.
 
 If no reviewable files remain, report "No code files to review." and exit. Otherwise, show the file count and write the resolved list into the lead brief.
 
@@ -51,8 +66,8 @@ Create `_runs/review/dfe-brief-$DATE.md` with the Write tool before dispatching 
 ### Target Files
 [list files]
 ### Scope
-[argument mode; when --base/--ref was used, include diff-scoper summary: added/modified/deleted counts,
- total_changed_lines, and any new_deps detected; otherwise include git diff --stat summary when available]
+[argument mode; when diff-scoper set the target (--staged, --unstaged, the empty argument, --base, --ref), include its summary: added/modified/deleted counts,
+ total_changed_lines, and any new_deps detected; otherwise give the argument mode only]
 ### Artifact Policy
 - Disk-first: every pass writes a report under _runs/review/.
 - Inline output is a concise progress/status summary only.
@@ -101,7 +116,7 @@ As each minion completes, read its report from `_runs/review/dfe-{pass}-$DATE.md
 - **tmux lane** (`"backendType": "tmux"` for its member in `~/.claude/teams/<team>/config.json`): its own session file, the `~/.claude/projects/<member-key>/*.jsonl` whose records carry `"agentName":"<name>"` and `"teamName":"<team>"`. `<member-key>` is the member's `cwd` with every character other than a letter or digit replaced by `-` (a very long path is cut short with a hash suffix; if unsure, list `~/.claude/projects/`). The requested model is the member's `model`.
 - If several in-process transcripts match, use the one whose first record is newest. For a tmux lane, check every file whose first record carrying a `timestamp` is at or after the member's `joinedAt` (epoch milliseconds; convert before comparing), and each must pass. If none is found, the lane is BLOCKED. A lane the lead re-dispatches takes a fresh name, for example with a `-r2` suffix.
 
-The requested model must be the one this procedure names, `opus`: a request of `opus` or `claude-opus-5-5`, either with or without a `[1m]` suffix, qualifies, and any other request (an exact id included) BLOCKs the lane. At least one `"type":"assistant"` record that is not `<synthetic>` must exist, and on every such record `message.model` must be `claude-opus-5-5`. Compare `message.model` only. Advisor evidence is not served-model evidence: advisor-tool attachments, `advisor_tool_result` blocks and a top-level `advisorModel` key can name `claude-fable-5-1` legitimately on a lane with a Fable advisor. No record may carry `"stop_reason":"refusal"`. A lane that refused and then recovered on the requested model is still BLOCKED, because the refused turn may have dropped part of the review.
+The accepted Opus ids are `claude-opus-5-5` and `claude-opus-5-6`. Compare the whole id: `claude-opus-5` is not accepted, although both ids start with it. The requested model must be the one this procedure names, `opus`: a request of `opus` or of one accepted id, either with or without a `[1m]` suffix, qualifies, and any other request (an exact id included) BLOCKs the lane. At least one `"type":"assistant"` record that is not `<synthetic>` must exist, and every such record must carry one and the same accepted id in `message.model`; when the request was an exact id, that id. A lane that changed between the two accepted ids is BLOCKED. Compare `message.model` only. Advisor evidence is not served-model evidence: advisor-tool attachments, `advisor_tool_result` blocks and a top-level `advisorModel` key can name `claude-fable-5-1` legitimately on a lane with a Fable advisor. No record may carry `"stop_reason":"refusal"`. A lane that refused and then recovered on the requested model is still BLOCKED, because the refused turn may have dropped part of the review.
 
 A BLOCKED lane's report is not used. Rename it with `.BLOCKED` before `.md` (for example, `dfe-{pass}-$DATE.BLOCKED.md`). A security pass that refused goes to the security-review refusal fallback in AGENTS.md › Model Routing (headless Codex, read-only), and its own report is kept only as a labeled second opinion. A security pass is the `dfe-security` minion (`dfe-pass2` under `/4ge:dfe`), or any lane whose brief is a security or cyber review. Every other blocked lane goes to the lead. The runner writes the replacement report, the fallback's captured output included, to the normal path; if the lead declines a replacement, the pass stays BLOCKED in the final table and the review continues. For each pass, the final table records its transcript path, its assistant-record count and served-model tally, and, if it was blocked, the field that blocked it and the model that served it. Why: after a refusal, an in-process lane can finish on a fallback model (`claude-opus-4-8`) with no notice in its report (five cases since 2026-09-22; one undisclosed).
 
@@ -139,3 +154,11 @@ List the full report paths under `_runs/review/`. If the adversarial pass found 
 When `--diagnostics` is active, include `_runs/review/index.json` in the full report paths.
 
 Always include a short coverage/caps line: skipped files, generated outputs ignored, sampling/top-N limits, low-confidence candidates dropped, and proof planes not verified. "None recorded" is acceptable only if the reports actually say so. Name every pass the served-model gate blocked and the model that served it.
+
+## Next steps
+
+After the summary, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. Never end with a sign-off picker, and never ask the operator to approve the review.
+
+- P0 or P1 findings: write `Next: /4ge:dfe <the files you fixed>`. It reviews the fix round after the fix.
+- Findings to fix later: write `Next: /4ge:fix <one finding>` for each one. The next `/4ge:outhouse` run lists it.
+- No P0 or P1 finding: write `Next: /4ge:ship`. It opens the delivery menu.

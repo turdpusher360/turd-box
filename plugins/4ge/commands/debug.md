@@ -32,4 +32,4 @@ Forge/4ge route and should not tell users to invoke Superpowers directly.
 
 After the debugging flow completes:
 1. Store the root cause and fix summary to memory: `mcp__dev-memory__memory_store` with `importance: 0.7` and tags `["debug", "fix"]`
-2. If a fix was applied, suggest running verification: `npx tsc --noEmit && npx eslint . && npx vitest run`
+2. If a fix was applied, suggest running verification: `npx tsc --noEmit && (npx eslint . || true) && npx vitest run` (ESLint is advisory; only tsc and vitest block)

@@ -89,7 +89,7 @@ User invokes at any phase boundary. Forge:
 1. Write full state to `${CLAUDE_PLUGIN_DATA}/forge/forge-state-{slug}.json` (or `_runs/forge-state-{slug}.json` if no plugin data dir)
 2. Update TASKING.md with current forge progress
 3. `memory_store` session summary with key decisions
-4. Update HANDOFF.md with forge context
+4. Append forge context to the per-session handoff `_runs/HANDOFF-S{N}.md` (N = the session number; create it if absent, never replace it, never the root `HANDOFF.md`)
 5. Delete `.forge-session.json` (session is parked, not active)
 6. Clean up heartbeat and retry files
 7. Report: "Session parked. Resume with `/forge resume`."

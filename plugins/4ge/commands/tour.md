@@ -57,8 +57,8 @@ Step 3/5 — Review before anyone else sees it
   logic errors, and dead code before the PR.
 
   Run:  /4ge:audit quick
-  70 checks across 10 domains in one command. Or /4ge:audit
-  for the interactive wizard that lets you pick your focus.
+  Typecheck, lint and tests in one command. Or /4ge:audit
+  to pick what to review and how deep.
 
 Step 4/5 — Ship it
   Run:  /4ge:ship
@@ -74,15 +74,16 @@ Step 5/5 — See what's running
   state. Stays updated as you work.
 
   Run:  /4ge:help
-  Full command index grouped by tier. 39 commands, 42 skills,
-  10 OS capabilities. Try /4ge:help <command> for any command's
+  The front door: one menu that reaches every 4ge hub. Its
+  Command index lists all 41 commands; /4ge:help skills lists
+  the 42 skills. Try /4ge:help <command> for any command's
   full spec.
 
 ════════════════════════════════════════════════
 Tour complete.
 
 Daily drivers: /forge, /ship, /dfe, /debug, /recall, /hud
-Full index:    /4ge:help
+Front door:    /4ge:help
 ```
 
 ---
@@ -101,7 +102,7 @@ If `--step 5` is requested, use this footer instead:
 ```
 (Step 5/5 — tour complete)
 Daily drivers: /forge, /ship, /dfe, /debug, /recall, /hud
-Run /4ge:help to explore the full command index.
+Run /4ge:help for the front door to every hub and the full command index.
 ```
 
 ---

@@ -254,6 +254,39 @@ describe('shipped pricing: Fable 5.1 (bug 3)', () => {
   });
 });
 
+describe('shipped pricing: Fable 5.2 (CC 2.1.321 default Fable)', () => {
+  const shipped = meter.loadPricing({ env: {} });
+
+  it('claude-fable-5-2 has its own row and does not prefix-match claude-fable-5', () => {
+    expect(shipped.error).toBeNull();
+    expect(shipped.models['claude-fable-5-2']).toBeTruthy();
+    expect(meter.resolveModelPricing(shipped, 'claude-fable-5-2')).toBe(shipped.models['claude-fable-5-2']);
+    expect(meter.resolveModelPricing(shipped, 'claude-fable-5-2[1m]')).toBe(shipped.models['claude-fable-5-2']);
+    expect(meter.resolveModelPricing(shipped, 'claude-fable-5-2')).not.toBe(shipped.models['claude-fable-5']);
+    expect(meter.resolveModelPricing(shipped, 'claude-fable-5-1')).toBe(shipped.models['claude-fable-5-1']);
+  });
+
+  // Literal rates on purpose: CC CHANGELOG 2.1.321 publishes $8/$40 per Mtok
+  // with $0.20 cache reads. They advance only when a newer vendor line
+  // changes the Fable 5.2 rate (the test then fails with the old number).
+  // The cache writes 10 / 16 are the file's 1.25x / 2x convention, not a
+  // vendor figure; they advance only if a vendor line publishes write rates.
+  it('prices Fable 5.2 at 8 / 40 with 0.20 cache reads and 10 / 16 convention writes', () => {
+    const f52 = shipped.models['claude-fable-5-2'];
+    expect(f52.input).toBe(8);
+    expect(f52.output).toBe(40);
+    expect(f52.cache_read).toBe(0.2);
+    expect(f52.cache_write_5m).toBe(10);
+    expect(f52.cache_write_1h).toBe(16);
+    // verified:true follows the claude-opus-5-5 and claude-sonnet-5-5 rows:
+    // input/output/cache_read come from a vendor line, and basis names the
+    // convention-derived writes as unverified.
+    expect(f52.verified).toBe(true);
+    expect(f52.basis).toMatch(/2\.1\.321/);
+    expect(f52.basis).toMatch(/cache writes are the 1\.25x\/2x convention[^.;]*unverified/);
+  });
+});
+
 describe('cache-write split from iterations (bug 4)', () => {
   it('sums the message iterations: split totals the top-level creation, 5m carries the missing 3213', () => {
     const raw = fixtureRecord();

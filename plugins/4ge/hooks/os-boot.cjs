@@ -118,7 +118,8 @@ function readForgeConfig(cwd) {
 
   const forgeConfig = readForgeConfig(cwd);
 
-  // Clear tool-ring buffer so a fresh session starts at 'warmup'.
+  // Clear this session's tool-ring entries so it starts at 'warmup'. The ring is
+  // shared by every session in the project; other sessions' entries stay.
   try {
     const pluginRoot = process.env.CLAUDE_PLUGIN_DATA
       || process.env.CLAUDE_PLUGIN_ROOT
@@ -126,7 +127,8 @@ function readForgeConfig(cwd) {
     const toolRingPath = path.join(pluginRoot, 'lib', 'tool-ring.cjs');
     if (fs.existsSync(toolRingPath)) {
       const { clearRing } = require(toolRingPath);
-      clearRing(stateDir);
+      const ringSessionId = input && typeof input.session_id === 'string' ? input.session_id : '';
+      clearRing(stateDir, { sessionId: ringSessionId });
     }
   } catch { /* best-effort — ring is non-critical */ }
 
@@ -228,7 +230,10 @@ function readForgeConfig(cwd) {
         || process.env.CLAUDE_PLUGIN_ROOT
         || path.join(__dirname, '..');
       const companionState = require(path.join(pluginRoot, 'bin', 'companion-state.cjs'));
-      companionState.startBoot(8);
+      // The boot clears and the drift notice targets this session's own
+      // bubble slot; other sessions' messages are left alone.
+      const bootSessionId = input && typeof input.session_id === 'string' ? input.session_id : '';
+      companionState.startBoot(8, bootSessionId ? { sessionId: bootSessionId } : undefined);
 
       // Update-aware preference notice (Wave 1): once per session (SessionStart is
       // inherently once-per-session, so no sentinel needed) surface the "settings
@@ -237,7 +242,10 @@ function readForgeConfig(cwd) {
       // until the next plugin bump. Critical-tier so it survives boot chatter.
       try {
         const ack = require(path.join(pluginRoot, 'bin', 'companion-ack.cjs'));
-        ack.postDriftNoticeIfNeeded(companionState);
+        // The ack is kept per project (<project>/_runs/os/.companion-ack.json).
+        const ackOpts = { projectRoot: process.env.CLAUDE_PROJECT_DIR || cwd };
+        if (bootSessionId) ackOpts.sessionId = bootSessionId;
+        ack.postDriftNoticeIfNeeded(companionState, ackOpts);
       } catch { /* non-fatal — ack surfacing is best-effort */ }
     } catch { /* non-fatal — companion not installed */ }
 

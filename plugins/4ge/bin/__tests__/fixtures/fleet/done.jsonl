@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-11-26T06:34:00Z","message":{"model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"toolu_done","name":"SendMessage","input":{"to":"lead-S791","message":"DONE SECRET-FIXTURE-VALUE"}}]}}

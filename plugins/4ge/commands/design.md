@@ -6,6 +6,8 @@ paths: ["plugins/4ge/**", "lib/**", ".4ge/**"]
 
 # /design
 
-Invoke the `4ge:design-suite` skill.
+Arguments: $ARGUMENTS
 
-Pass `$ARGUMENTS` through as the skill argument. If `$ARGUMENTS` is empty, the skill will auto-detect the design context from recent conversation files.
+Read `${CLAUDE_PLUGIN_ROOT}/skills/design-suite/SKILL.md` in full and follow it as the instructions for this invocation. Reach the skill by this path only: it sets `disable-model-invocation: true`, so the Skill tool cannot start it.
+
+The text on the `Arguments:` line above is the user's own words for what they are designing; the skill file has no placeholder for it, so take it as context for the skill's auto-detection step. If it is empty, the skill auto-detects the design context from recent conversation files.

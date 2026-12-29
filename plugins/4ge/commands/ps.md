@@ -69,3 +69,12 @@ If `_runs/os/session-processes.json` is missing, output:
 ```
 /ps: OS state not found. Is the OS booted? Check the SessionStart hook.
 ```
+
+## Next steps
+
+After the dashboard, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. Never end with a sign-off picker, and never stop a process from this command.
+
+- The dashboard shows zombie candidates: write `Next: /4ge:ps --zombies`. It shows only the candidates. Run it after the reaper's next pass (its log is `_runs/os/reaper-log.jsonl`) to see which remain.
+- No zombie candidates: write `Next: /4ge:infra`. It shows the health of the Docker containers.
+- The OS state was not found: write `Next: /4ge:4ge os health`. It shows whether the OS booted and which capabilities are up.
+- Never put a kill command on a `Next:` line. A zombie candidate can still be live work, so the operator names the process to stop.

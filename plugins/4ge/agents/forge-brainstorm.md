@@ -1,7 +1,7 @@
 ---
 name: forge-brainstorm
 description: Brainstorming phase subagent for forge sessions. Runs Phase 2 (brainstorm) and Phase 3 (spec writing) with the brainstorming skill injected. Reduces lead context burden by keeping skill content in subagent window.
-tools: Read, Write, Edit, Glob, Grep, Bash
+tools: Read, Write, Edit, Glob, Grep, Bash, mcp__dev-memory__memory_search, mcp__dev-memory__memory_store
 model: inherit
 effort: xhigh
 last-verified: 2026-06-07
@@ -10,13 +10,13 @@ skills:
 memory: project
 
 scope: forge
-priority: P1
+priority: high
 ---
 
 ## Dev-Memory MCP (Deferred Tools)
 
 MCP tools are deferred -- load before use:
-1. ToolSearch query: "select:mcp__dev-memory__memory_search"
+1. ToolSearch query: "select:mcp__dev-memory__memory_search,mcp__dev-memory__memory_store"
 2. Then call mcp__dev-memory__memory_search with payload: {"query": "...", "limit": 5}
 
 ## Role
@@ -41,7 +41,7 @@ You receive from the lead:
 5. Capture design decisions
 
 ### Phase 3: Spec Writing
-1. Write spec to `docs/superpowers/specs/YYYY-MM-DD-<feature-name>.md`
+1. Write spec to `docs/superpowers/specs/YYYY-MM-DD-<feature-name>-design.md`
 2. Include all design decisions from brainstorming
 3. Structure with clear sections: Summary, Requirements, Design, Acceptance Criteria
 

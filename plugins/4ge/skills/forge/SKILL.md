@@ -1,7 +1,7 @@
 ---
 name: forge
 description: "Multi-teammate orchestrator — 7 phases: scope, brainstorm, spec, plan, execute, integrate, ship"
-argument-hint: "task description, 'resume', or 'park'"
+argument-hint: "<task description> | resume [<date>|<topic>] | park | sessions | history | layout <name> | layout list | why"
 tools: Agent, Bash, Read, Write, Edit, Glob, Grep, Skill, SendMessage
 paths: ["plugins/4ge/**", ".claude/**", "lib/os/**", "_runs/**", "docs/superpowers/**"]
 disable-model-invocation: true
@@ -139,7 +139,7 @@ After Phase 2-3, suggest `/compact` if >50% context used.
 Reviews are never optional in this repo. (`1f560d28`, 2026-05-29, documented the review panel as "NOT a mandatory gate" — that wording was the drift that let the ceremony erode until the operator-ordered 2026-07-21 restore. Do not reintroduce optionality.)
 
 1. Dispatch a single-lens adversarial DFE pass on the spec — `Agent(subagent_type: "DFE", model: "opus", name: "spec-dfe")`. Document target ⇒ instruct NO minion fan-out.
-2. Verdict disk-first: `_runs/<date>/<slug>-packet-review/spec-dfe.md` — GO / GO-WITH-FIXES / NO-GO. The verdict counts only after the DFE lane passes the served-model gate (`/4ge:dfe` Step 4): its transcript is found, it was requested as `opus`, it has at least one `"type":"assistant"` record that is not `<synthetic>`, every such record's `message.model` is `claude-opus-5-5` (advisor evidence does not count), and none carries `"stop_reason":"refusal"`. Otherwise the lane is BLOCKED and handled as that gate says.
+2. Verdict disk-first: `_runs/<date>/<slug>-packet-review/spec-dfe.md` — GO / GO-WITH-FIXES / NO-GO. The verdict counts only after the DFE lane passes the served-model gate (`/4ge:dfe` Step 4): its transcript is found, it was requested as `opus`, it has at least one `"type":"assistant"` record that is not `<synthetic>`, every such record's `message.model` is one and the same accepted id, `claude-opus-5-5` or `claude-opus-5-6` (advisor evidence does not count), and none carries `"stop_reason":"refusal"`. Otherwise the lane is BLOCKED and handled as that gate says.
 3. GO-WITH-FIXES: apply the spec fixes before Phase 4. NO-GO: return to Phase 2/3.
 4. A gate may be waived ONLY by explicit operator word in-chat; record the waiver in the state file (`packet_review.waived_by_operator`) and `_runs/.decisions.jsonl`. Silence is never a waiver.
 
@@ -308,7 +308,7 @@ Read `references/integration-protocol.md` for the full procedure:
 1. Create git tag checkpoint
 2. Apply teammate results sequentially (not all at once)
 3. Type-check after each application
-4. Full verification after all applied: `npx tsc --noEmit && npx eslint . && npx vitest run`
+4. Full verification after all applied: `npx tsc --noEmit && npx vitest run` (blocking), then `npx eslint .` (advisory: only NEW errors in touched files count)
 
 ## Phase 7: Ship
 
@@ -320,7 +320,7 @@ Read `references/integration-protocol.md` for the full procedure:
 Agent(
   subagent_type: "forge-shipper",
   model: "opus",
-  prompt: "Plan path: <path>\nIntegration status: <from Phase 6>\nSession summary: <key changes>",
+  prompt: "Plan path: <path>\nIntegration status: <from Phase 6>\nSession summary: <key changes>\nSession number: <N, digits only>",
   name: "ship-phase"
 )
 ```
@@ -335,14 +335,14 @@ The agent handles verification, triple-write handoff, and cleanup. It returns:
 1. Run full verification suite
    **Fallback:** If the vendored `verification-before-completion` skill is not available, run verification directly:
    - `npx tsc --noEmit` — zero errors
-   - `npx eslint .` — passes
    - `npx vitest run` — all tests green
+   - `npx eslint .` — advisory: flag only NEW errors in files you touched
 2. Dispatch review (read `references/review-protocol.md`)
 3. Triple-write handoff (read `references/context-lifecycle.md` section on triple-write):
    - Update TASKING.md with forge results
-   - `memory_store` session summary with key decisions
-   - Update HANDOFF.md with next steps
-4. Clean up `.forge-session.json` and heartbeat files, and clear the HUD progress file (`node plugins/4ge/lib/forge-progress-writer.cjs clear`)
+   - `memory_store` session summary with key decisions (`scope="project"`, with the `scope_id` that your memory server uses for this project)
+   - Write the per-session handoff `_runs/HANDOFF-S{N}.md` with next steps (N is the active frame; pass it to forge-shipper in the dispatch)
+4. Clean up `.forge-session.json` and forge's own heartbeat file (`.forge-heartbeat.json` in the forge state dir: `${CLAUDE_PLUGIN_DATA}/forge/`, else `_runs/`), and clear the HUD progress file (`node plugins/4ge/lib/forge-progress-writer.cjs clear`). Leave `_runs/os/heartbeats/` alone: every live agent on the rig writes its heartbeat there, and `process-cap-gate.cjs` counts those files to enforce the active-agent ceiling
 5. Delete checkpoint tag (if integration succeeded)
 6. Offer: commit, PR, or additional review
 
@@ -457,7 +457,7 @@ options:
 - Full audit (Recommended): route to /audit.
 - DFE adversarial review: route to /dfe.
 - Architecture plan: invoke the plan-architecture skill.
-- Multi-angle panel: route to /audit-panel.
+- Multi-angle panel: route to /4ge:audit panel.
 ```
 
 ### Menu round 2b (only if "Debug or research")
@@ -469,7 +469,6 @@ options:
 - Debug an issue (Recommended): route to /debug.
 - Memory recall: route to /recall.
 - Autoresearch: route to /autoresearch.
-- Knowledge search: route to /recall.
 ```
 
 ### Menu round 2c (only if "Manage sessions")

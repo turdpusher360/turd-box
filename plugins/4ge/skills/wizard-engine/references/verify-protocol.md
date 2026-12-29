@@ -76,7 +76,7 @@ Categories improved: <list with deltas>
 Fixes: <brief list>
 Skipped: <brief list>
 
-Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
+<the Co-Authored-By credit line that Claude Code gives this session>
 ```
 
 Use `git add <specific-files>` only -- never `git add .` (blocked by guard-git-scope.cjs).

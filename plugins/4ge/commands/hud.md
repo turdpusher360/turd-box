@@ -25,37 +25,37 @@ Do not write `_runs/os/hud-view.json`; the current HUD engine does not read it.
 
 ## Companion settings (`face` / `zen` / `messages` / `dwell`)
 
-These write the `companion` block of `<project>/.4ge/config.json` via the read-merge-write writer (`bin/companion-config-writer.cjs`) — it preserves every other top-level key (`setupComplete`, `tier`, `version`, `hooks`). They take effect within the 10s config cache TTL; no session restart. Every companion-setting write also stamps the update-ack (`bin/companion-ack.cjs`) so the "settings may have changed" notice stays silent until the next plugin version bump.
+These write the `companion` block of `<project>/.4ge/config.json` via the read-merge-write writer (`bin/companion-config-writer.cjs`) — it preserves every other top-level key (`setupComplete`, `tier`, `version`, `hooks`). They take effect within the 10s config cache TTL; no session restart. Every companion-setting write also stamps this project's update-ack (`<project>/_runs/os/.companion-ack.json`, via `bin/companion-ack.cjs`) so the "settings may have changed" notice stays silent in this project until the next plugin version bump.
 
 `.4ge/config.json` is a project data file — it is NOT under the `.claude/` config gate, so these writes are direct (no consent prompt required), but always confirmed with a one-line echo.
 
 - `face calm` → calm steady eyes (default). Run:
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({faceMotion:false},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: face calm');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({faceMotion:false},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: face calm');"
   ```
 - `face lively` → per-tool eye motion (the thinking/exhausted glyph swap). Run:
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({faceMotion:true},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: face lively');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({faceMotion:true},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: face lively');"
   ```
 - `face ok` → acknowledge the update notice WITHOUT changing settings (keeps your current face). Run:
   ```bash
-  node -e "require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs').ackVersion();console.log('HUD: settings acknowledged');"
+  node -e "require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs').ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: settings acknowledged');"
   ```
 - `zen on` (or bare `zen`) → quiet mode: calm idle, MAJOR-only messages, face motion off. Run:
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({zen:true},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: zen on');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({zen:true},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: zen on');"
   ```
 - `zen off` → restore your individual settings (zen is a single short-circuit flag — toggling off does NOT clobber your other knobs). Run:
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({zen:false},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: zen off');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({zen:false},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: zen off');"
   ```
 - `messages all|major|off` → message verbosity. `off` suppresses all companion text bubbles (the face still reacts); `major` only commit/test/error/rate-limit; `all` is the default. Run (substitute `<level>`):
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({messages:'<level>'},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: messages <level>');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({messages:'<level>'},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: messages <level>');"
   ```
 - `dwell <seconds>` → minimum seconds between non-critical messages (clamped 0-600). Run (substitute `<seconds>`):
   ```bash
-  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({messageCooldownS:<seconds>},{projectRoot:process.cwd()});a.ackVersion();console.log('HUD: dwell <seconds>s');"
+  node -e "const w=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config-writer.cjs');const a=require('${CLAUDE_PLUGIN_ROOT}/bin/companion-ack.cjs');w.setCompanionKeys({messageCooldownS:<seconds>},{projectRoot:process.cwd()});a.ackVersion({projectRoot:process.env.CLAUDE_PROJECT_DIR||process.cwd()});console.log('HUD: dwell <seconds>s');"
   ```
 
 After any companion-setting write, echo the effective value by reading it back: `node -e "console.log(JSON.stringify(require('${CLAUDE_PLUGIN_ROOT}/bin/companion-config.cjs').loadCompanionConfig(process.cwd())))"` is available if the user wants to confirm clamping.

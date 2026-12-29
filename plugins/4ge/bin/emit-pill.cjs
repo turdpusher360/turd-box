@@ -336,6 +336,28 @@ function writePillAtomic(outPath, text) {
   fs.renameSync(tmp, outPath);
 }
 
+// The pill's NEXT line is taken as the next session's first move, so the session
+// cartridge reaches the pill only when its checksum matches. The two paths are
+// this file's two homes (plugins/4ge/bin and scripts). With no checker the pill
+// is written without the cartridge.
+const DIGEST_MODULES = ['../lib/cartridge-digest.cjs', '../plugins/4ge/lib/cartridge-digest.cjs'];
+
+function readCheckedCartridge(cwd) {
+  let digest = null;
+  for (const id of DIGEST_MODULES) {
+    try { digest = require(id); break; } catch { /* the other home */ }
+  }
+  if (!digest) {
+    process.stderr.write('[emit-pill] no cartridge-digest helper found: cartridge not used\n');
+    return null;
+  }
+  const { status, cartridge } = digest.checkCartridgeFile(path.join(cwd, '_runs', 'session-cartridge.json'));
+  if (status !== digest.STATUS.OK && status !== digest.STATUS.ABSENT) {
+    process.stderr.write('[emit-pill] ' + digest.withheldLine(status) + '\n');
+  }
+  return cartridge;
+}
+
 function main(argv) {
   const args = argv.slice(2);
   let out = path.join('_runs', 'pill-latest.md');
@@ -349,7 +371,7 @@ function main(argv) {
   }
   try {
     const cwd = process.cwd();
-    const cartridge = readJsonFailOpen(path.join(cwd, '_runs', 'session-cartridge.json'));
+    const cartridge = readCheckedCartridge(cwd);
     const campaign = readJsonFailOpen(path.join(cwd, '_runs', 'forge-board', 'campaign.json'));
     // operatorQueueText stays undefined -> collect reads OPERATOR-QUEUE.md fail-open.
     const inputs = collectPillInputs({ cwd, cartridge, campaign });

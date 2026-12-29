@@ -115,7 +115,7 @@ Auto-loads: substrate cookbook canvas rules, ANSI survival list (truecolor BG/FG
 
 ### `/prime implement`
 
-Auto-loads: CJS hook conventions (readStdinJson, exit codes, 100ms budget), test patterns (vitest globals not enabled -- explicit imports required), file ownership boundaries, relevant type signatures from the target module, known anti-patterns from `console-log-edit-warn`. The delegator writes mission, situation, and deliverable. Constraints come from the hook contract and test conventions.
+Auto-loads: CJS hook conventions (readStdinJson, exit codes, 100ms budget), test patterns (vitest globals not enabled -- explicit imports required), file ownership boundaries, relevant type signatures from the target module, known anti-patterns from the console.log check in `post-edit-meta.cjs` → `checks/post-tool-dispatch.cjs` (the older `console-log-edit-warn` hook is shelved since S566). The delegator writes mission, situation, and deliverable. Constraints come from the hook contract and test conventions.
 
 ### `/prime review`
 

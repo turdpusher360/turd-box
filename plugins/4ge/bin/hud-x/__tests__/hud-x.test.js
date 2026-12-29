@@ -315,15 +315,44 @@ describe('extra state readers (new consumers)', () => {
     expect(read.overdue).toBe(3);
     expect(read.ok).toBe(14);
   });
+
+  // PR #566 review P2-1: the anomaly file is one per project; honor its session stamp.
+  it('readFreshAnomaly drops another session\'s stamped record, keeps own and unstamped', () => {
+    const dir = path.join(tmpDir, 'os');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'hud-last-anomaly.json');
+    const now = Date.now();
+    const rec = { updatedAt: new Date(now - 1000).toISOString(), type: 'stale-dirty-work', severity: 'signal', reason: '3 dirty files' };
+
+    fs.writeFileSync(file, JSON.stringify({ ...rec, sessionId: 'sess-B' }));
+    expect(engine.readFreshAnomaly(dir, now, 'sess-A')).toBeNull();
+    expect(engine.readFreshAnomaly(dir, now, 'sess-B')).toMatchObject({ type: 'stale-dirty-work' });
+    expect(engine.readFreshAnomaly(dir, now, undefined)).toMatchObject({ type: 'stale-dirty-work' });
+
+    fs.writeFileSync(file, JSON.stringify(rec));
+    expect(engine.readFreshAnomaly(dir, now, 'sess-A')).toMatchObject({ type: 'stale-dirty-work' });
+  });
 });
 
 describe('units', () => {
   it('fit truncates styled text to exact visible width without SGR bleed', () => {
-    const styled = `\x1b[38;5;39mabcdefghij\x1b[0m`;
-    const out = fit(styled, 5);
-    expect(visibleWidth(out)).toBe(5);
-    expect(out.endsWith('\x1b[0m')).toBe(true);
-    expect(fit('ab', 6)).toBe('ab    ');
+    // The trailing RESET is only appended when color is on, so pin color on
+    // regardless of an ambient NO_COLOR / HUDX_NO_COLOR, then restore both.
+    const saved = { NO_COLOR: process.env.NO_COLOR, HUDX_NO_COLOR: process.env.HUDX_NO_COLOR };
+    delete process.env.NO_COLOR;
+    delete process.env.HUDX_NO_COLOR;
+    try {
+      const styled = `\x1b[38;5;39mabcdefghij\x1b[0m`;
+      const out = fit(styled, 5);
+      expect(visibleWidth(out)).toBe(5);
+      expect(out.endsWith('\x1b[0m')).toBe(true);
+      expect(fit('ab', 6)).toBe('ab    ');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('gauge quantizes to eighths and colors by threshold', () => {
@@ -356,5 +385,93 @@ describe('voice candidates completeness', () => {
   it('always terminates with the quiet line', () => {
     const candidates = collectCandidates(baseVM());
     expect(candidates[candidates.length - 1].kind).toBe('quiet');
+  });
+});
+
+describe('usage posture display consistency (BL-2013 P3-3)', () => {
+  function withColorEnabled(fn) {
+    const saved = { NO_COLOR: process.env.NO_COLOR, HUDX_NO_COLOR: process.env.HUDX_NO_COLOR };
+    delete process.env.NO_COLOR;
+    delete process.env.HUDX_NO_COLOR;
+    try {
+      return fn();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  it('[RED] renderFull hides projection on AT_CAP and prints plain words without underscores', () => {
+    const vm = baseVM();
+    vm.usage.sevenDayPct = 100;
+    vm.usage.posture = 'AT_CAP';
+    vm.usage.projected = 233.3;
+    const plain = stripAnsi(renderFull(vm, { cols: 100 }));
+    expect(plain).toContain('posture AT CAP');
+    expect(plain).not.toContain('AT_CAP');
+    expect(plain).not.toContain('233.3%');
+  });
+
+  it('[RED] renderFull hides projection on UNKNOWN posture', () => {
+    const vm = baseVM();
+    vm.usage.posture = 'UNKNOWN';
+    vm.usage.projected = 50;
+    const plain = stripAnsi(renderFull(vm, { cols: 100 }));
+    expect(plain).toContain('posture UNKNOWN');
+    expect(plain).not.toContain('→ 50%');
+  });
+
+  it('[RED] renderFull prints OVER PACE with plain words and projection', () => {
+    const vm = baseVM();
+    vm.usage.sevenDayPct = 89;
+    vm.usage.posture = 'OVER_PACE';
+    vm.usage.projected = 185.4;
+    const plain = stripAnsi(renderFull(vm, { cols: 100 }));
+    expect(plain).toContain('posture OVER PACE → 185.4%');
+    expect(plain).not.toContain('OVER_PACE');
+  });
+
+  it('[RED] wide statusline prints OVER PACE and AT CAP in plain words without underscores', () => {
+    const vmOver = baseVM();
+    vmOver.usage.posture = 'OVER_PACE';
+    const plainOver = stripAnsi(renderStatusline(vmOver, { cols: 120 }));
+    expect(plainOver).toContain('OVER PACE');
+    expect(plainOver).not.toContain('OVER_PACE');
+
+    const vmCap = baseVM();
+    vmCap.usage.posture = 'AT_CAP';
+    const plainCap = stripAnsi(renderStatusline(vmCap, { cols: 120 }));
+    expect(plainCap).toContain('AT CAP');
+    expect(plainCap).not.toContain('AT_CAP');
+  });
+
+  it('[RED] gives OVER_PACE its own red colour distinct from WATCH amber in both statusline and full panel', () => {
+    withColorEnabled(() => {
+      const vmAbundant = baseVM();
+      vmAbundant.usage.posture = 'ABUNDANT';
+      const vmWatch = baseVM();
+      vmWatch.usage.posture = 'WATCH';
+      vmWatch.usage.projected = 90;
+      const vmOver = baseVM();
+      vmOver.usage.posture = 'OVER_PACE';
+      vmOver.usage.projected = 185.4;
+      const vmCap = baseVM();
+      vmCap.usage.posture = 'AT_CAP';
+      vmCap.usage.projected = 233.3;
+
+      // Full panel
+      expect(renderFull(vmAbundant, { cols: 100 })).toContain('\x1b[38;5;46mABUNDANT\x1b[0m');
+      expect(renderFull(vmWatch, { cols: 100 })).toContain('\x1b[38;5;214mWATCH\x1b[0m');
+      expect(renderFull(vmOver, { cols: 100 })).toContain('\x1b[38;5;196mOVER PACE\x1b[0m');
+      expect(renderFull(vmCap, { cols: 100 })).toContain('\x1b[1;38;5;196mAT CAP\x1b[0m');
+
+      // Wide statusline
+      expect(renderStatusline(vmAbundant, { cols: 120 })).toContain('\x1b[2;38;5;46mABUNDANT\x1b[0m');
+      expect(renderStatusline(vmWatch, { cols: 120 })).toContain('\x1b[38;5;214mWATCH\x1b[0m');
+      expect(renderStatusline(vmOver, { cols: 120 })).toContain('\x1b[38;5;196mOVER PACE\x1b[0m');
+      expect(renderStatusline(vmCap, { cols: 120 })).toContain('\x1b[1;38;5;196mAT CAP\x1b[0m');
+    });
   });
 });

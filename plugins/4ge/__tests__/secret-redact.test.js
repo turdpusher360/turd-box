@@ -172,15 +172,33 @@ function wireSettings(projectDir, byEvent) {
   fs.writeFileSync(path.join(projectDir, '.claude', 'settings.json'), JSON.stringify({ hooks }));
 }
 
+// Exactly the answer that keeps a blocked prompt away from the model. With
+// `continue` (or a stopReason) in it, Claude Code keeps the prompt in the
+// conversation and the next message hands the value over; without
+// suppressOriginalPrompt the notice repeats the prompt on screen and in the
+// session file. Measured on 2.1.356 to 2.1.358 (2026-12-28).
+function isSilentBlock(out) {
+  return JSON.stringify(Object.keys(out).sort()) === JSON.stringify(['decision', 'hookSpecificOutput', 'reason'])
+    && out.decision === 'block'
+    && JSON.stringify(out.hookSpecificOutput) === JSON.stringify({ hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true });
+}
+
 function blocked(res) {
   if (res.status === 2) return true;
   if (res.status !== 0) return false;
   try {
     const out = JSON.parse((res.stdout || '').trim());
-    return out.decision === 'block' && out.continue === false;
+    return isSilentBlock(out);
   } catch {
     return false;
   }
+}
+
+// The project copy is only asked whether it blocks: its own test
+// (.claude/hooks/__tests__/secret-redact.test.js) pins the exact answer.
+function blockedBy(hook, res) {
+  if (hook === HOOK_PATH) return blocked(res);
+  return res.status === 2 || (res.status === 0 && JSON.parse(res.stdout).decision === 'block');
 }
 
 // The hook plus only the named sibling files, in a bare temp hooks dir.
@@ -196,6 +214,71 @@ function loneHook(withFiles = []) {
 function runRawHook(hook, raw, cwd) {
   return spawnSync(process.execPath, [hook], { cwd, input: raw, encoding: 'utf8', timeout: 10000, env: hookEnv(cwd) });
 }
+
+describe('secret-redact plugin copy: the answer keeps the prompt out of the conversation', () => {
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const VALUE = 'madeupvalue770plugin';
+  it.each([
+    ['stored', `/secret PROBE_KEY=${VALUE}`, null],
+    ['stored through the marker form', `##SECRET_CAPTURE##\nPROBE_KEY=${VALUE}\n##END_SECRET_CAPTURE##`, null],
+    ['refused target', `/secret --file notes.txt PROBE_KEY=${VALUE}`, null],
+    ['missing --file path', `/secret PROBE_KEY=${VALUE} --file`, null],
+    ['name missing', `/secret ${VALUE}`, null],
+    ['not alone', `first line\n/secret PROBE_KEY=${VALUE}`, null],
+    ['no end marker', `##SECRET_CAPTURE##\nPROBE_KEY=${VALUE}`, null],
+    ['store fails', `/secret PROBE_KEY=${VALUE}`, (cwd) => fs.mkdirSync(path.join(cwd, '.env'))],
+  ])('%s: silent block, value in no output, local copies named', (_name, prompt, before) => {
+    const cwd = mkTempDir();
+    if (before) before(cwd);
+    const res = runRawHook(HOOK_PATH, JSON.stringify({ prompt, cwd }), cwd);
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout);
+    expect(isSilentBlock(out)).toBe(true);
+    expect(out.reason).toContain('(prompt history, paste cache or session file)');
+    expect(res.stdout + res.stderr).not.toContain(VALUE);
+  });
+
+  it.each([
+    ['an access key id typed before its name', 'AKIA' + 'MADEUP7700000000', ' MY_NAME'],
+    ['a padded base32 seed with no name', 'MADEUP77SEED2345', '===='],
+    ['a padded seed without a digit', 'MADEUPSEEDABCDEF', '===='],
+    ['a short password in capitals', 'MADEUPPW', ' MY_NAME'],
+    ['a password with underscores', 'MADE_UP_7700', ' MY_NAME'],
+  ])('%s is not printed as if it were the name', (_name, secret, rest) => {
+    const cwd = mkTempDir();
+    const prompt = `/secret ${secret}${rest}`;
+    const res = runRawHook(HOOK_PATH, JSON.stringify({ prompt, cwd }), cwd);
+    const out = JSON.parse(res.stdout);
+    expect(isSilentBlock(out)).toBe(true);
+    expect(out.reason).toContain('name not shown');
+    expect(out.reason).toContain('check that the name stands before the value');
+    expect(res.stdout + res.stderr).not.toContain(secret);
+  });
+
+  it.each(['DATABASE_URL', 'STRIPE_SECRET_KEY', 'SUPABASE_PAT', 'TOKEN', 'PGPASSWORD', 'TWILIO_ACCOUNT_SID', 'AZURE_STORAGE_CONNECTION_STRING'])('the usual name %s is shown', (name) => {
+    const cwd = mkTempDir();
+    const prompt = `/secret ${name}=${VALUE}`;
+    const res = runRawHook(HOOK_PATH, JSON.stringify({ prompt, cwd }), cwd);
+    expect(JSON.parse(res.stdout).reason).toContain(`added ${name} in .env (length ${VALUE.length})`);
+  });
+
+  it.each([
+    ['.env.staging', '.env.staging'],
+    ['.env.production.local', '.env.production.local'],
+    ['madeupfile770.env', 'the file you named'],
+    ['.env.madeupfile770', 'the file you named'],
+  ])('--file %s is shown as "%s"', (file, shown) => {
+    const cwd = mkTempDir();
+    const prompt = `/secret --file ${file} PROBE_KEY=${VALUE}`;
+    const res = runRawHook(HOOK_PATH, JSON.stringify({ prompt, cwd }), cwd);
+    expect(fs.existsSync(path.join(cwd, file))).toBe(true);
+    expect(JSON.parse(res.stdout).reason).toContain(`added PROBE_KEY in ${shown} (length`);
+    expect(res.stdout + res.stderr).not.toContain('madeupfile770');
+  });
+});
 
 describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
   afterEach(() => {
@@ -260,7 +343,7 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
       fs.rmSync(path.join(cwd, '.env'), { force: true });
       for (const hook of order) {
         const res = runRawHook(hook, raw, cwd);
-        expect(blocked(res)).toBe(true);
+        expect(blockedBy(hook, res)).toBe(true);
         expect(res.stdout + res.stderr).not.toContain('plgvaluefive');
       }
       expect(fs.readFileSync(path.join(cwd, '.env'), 'utf8')).toBe('DUAL_KEY=plgvaluefive\n');
@@ -276,12 +359,12 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
       fs.utimesSync(envFile, old, old);
       const before = fs.statSync(envFile);
       const same = runRawHook(hook, JSON.stringify({ prompt: '/secret SKIP_KEY=plgvalueskip', cwd }), cwd);
-      expect(blocked(same)).toBe(true);
+      expect(blockedBy(hook, same)).toBe(true);
       expect(same.stdout + same.stderr).not.toContain('plgvalueskip');
       expect(fs.readFileSync(envFile, 'utf8')).toBe('A=1\nSKIP_KEY=plgvalueskip\nZ=2\n');
       expect(fs.statSync(envFile).mtimeMs).toBe(before.mtimeMs);
       const next = runRawHook(hook, JSON.stringify({ prompt: '/secret SKIP_KEY=plgvaluenew', cwd }), cwd);
-      expect(blocked(next)).toBe(true);
+      expect(blockedBy(hook, next)).toBe(true);
       expect(fs.readFileSync(envFile, 'utf8')).toBe('A=1\nSKIP_KEY=plgvaluenew\nZ=2\n');
     }
   });

@@ -185,16 +185,18 @@ describe('rapid-error-cascade', () => {
     expect(a.metrics.errorCount).toBeGreaterThanOrEqual(3);
   });
 
-  it('fires when bash output contains error keyword', () => {
+  // Operator report 2026-10-29: "3 error events in last 2 minutes" while nothing
+  // had failed. The ring holds only successful calls (PostToolUse), so a command
+  // or output that merely names an error is not one.
+  it('does NOT fire on successful commands whose text mentions error or fail', () => {
     const events = [
-      bash('npm run build  ← error: cannot resolve'),
-      bash('npx tsc  ← error: type mismatch'),
-      bash('eslint . ← error: parsing failed'),
+      bash('grep -n "error" build.log'),
+      bash('npx vitest run 2>&1 | grep FAIL', { output: 'FAIL  src/foo.test.js' }),
+      bash('node -e "throw new Error(1)" || echo exit code 1 handled'),
     ];
     const r = detectAnomalies({ recentTools: events, state: {}, now: NOW });
     const a = r.anomalies.find(x => x.type === 'rapid-error-cascade');
-    expect(a).toBeDefined();
-    expect(a.severity).toBe(SEVERITY_CRITICAL);
+    expect(a).toBeUndefined();
   });
 
   it('does NOT fire with only 2 errors', () => {
@@ -420,6 +422,28 @@ describe('error-regression', () => {
     const r = detectAnomalies({ recentTools: events, state: {}, now: NOW });
     const a = r.anomalies.find(x => x.type === 'error-regression');
     expect(a).toBeUndefined();
+  });
+
+  // PR #566 review P2-3: loose text is not a failure.
+  it('does NOT fire when a passing run prints "fails closed", ERR_ codes, or greps for FAIL', () => {
+    const events = [
+      bash('npx vitest run', { output: ' ✓ guard > fails closed on ERR_INVALID_ARG 4ms\n Tests  12 passed (12)' }),
+      bash('npx vitest run 2>&1 | grep -c FAIL', { output: '0' }),
+      bash('npx vitest run', { output: ' ✓ hook > reports ERR_ but exits 0 2ms\n Tests  12 passed (12)' }),
+    ];
+    const r = detectAnomalies({ recentTools: events, state: {}, now: NOW });
+    expect(r.anomalies.find(x => x.type === 'error-regression')).toBeUndefined();
+  });
+
+  it('fires on a runner failure marker in the output after a pass', () => {
+    for (const output of [' FAIL  src/foo.test.js > bar', '   × bar 3ms', ' Tests  1 failed | 11 passed (12)']) {
+      const events = [
+        bash('npx vitest run', { output: ' ✓ guard > fails closed 4ms\n Tests  12 passed (12)' }),
+        bash('npx vitest run', { output }),
+      ];
+      const r = detectAnomalies({ recentTools: events, state: {}, now: NOW });
+      expect(r.anomalies.find(x => x.type === 'error-regression'), output).toBeDefined();
+    }
   });
 });
 

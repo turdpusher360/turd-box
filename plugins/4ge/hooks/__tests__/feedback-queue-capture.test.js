@@ -219,3 +219,160 @@ describe('feedback-queue-capture hook smoke test', () => {
     expect(new Set(keys).size).toBe(1);
   });
 });
+
+// The queue line keeps the failed command and its error on disk,
+// so both are redacted before they are cut, and the pattern key is built from
+// the redacted text. Fake secrets are built from fragments at runtime.
+describe('feedback-queue-capture secret redaction', () => {
+  const GHP = 'ghp_' + 'fq01' + 'Q'.repeat(36);
+  const STRIPE = 'sk' + '_live_' + 'R'.repeat(30);
+  const STRIPE_HEAD = 'sk' + '_live_';
+  const HOOK = path.resolve(__dirname, '..', 'feedback-queue-capture.cjs');
+  let tempDir;
+  let tempQueue;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fq-redact-'));
+    tempQueue = path.join(tempDir, 'feedback-queue.jsonl');
+  });
+
+  afterEach(() => {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ok */ }
+  });
+
+  function runHook(hookPath, payload) {
+    return spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+      timeout: 5000,
+      env: { ...process.env, FEEDBACK_QUEUE_FILE: tempQueue },
+    });
+  }
+
+
+  it.each([
+    ['primary', { tool_input: { command: { toString: 1 } }, tool_use_input: { command: 'git status' } }, 'git status'],
+    ['fallback', { tool_use_input: { command: { toString: 1 } } }, ''],
+  ])('queues the failure with a non-string %s command', (_source, fields, command) => {
+    const r = runHook(HOOK, { tool_name: 'Bash', error: 'failed', ...fields });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(tempQueue, 'utf8'))).toMatchObject({ tool: 'Bash', command, error: 'failed' });
+  });
+
+  it('queues the failure with a non-string error', () => {
+    const r = runHook(HOOK, { tool_name: 'Bash', tool_input: { command: 'git status' }, error: { toString: 1 } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(tempQueue, 'utf8'))).toMatchObject({ tool: 'Bash', command: 'git status', error: '' });
+  });
+
+  it('ignores a null JSON envelope without creating a queue', () => {
+    const r = runHook(HOOK, null);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(tempQueue)).toBe(false);
+  });
+  it('stores no secret from the command or the error', () => {
+    const r = runHook(HOOK, {
+      tool_name: 'Bash',
+      tool_input: { command: `git push https://x:${GHP}@github.example.invalid/r main` },
+      error: `fatal: Authentication failed for token ${GHP}`,
+      exit_code: 128,
+    });
+    expect(r.status, `stderr=${r.stderr}`).toBe(0);
+    const raw = fs.readFileSync(tempQueue, 'utf8');
+    expect(raw).not.toContain(GHP);
+    const entry = JSON.parse(raw.trim());
+    expect(entry.command).toContain('[REDACTED]');
+    expect(entry.error).toContain('[REDACTED]');
+    expect(entry.pattern_key).not.toContain(GHP.slice(0, 12));
+  });
+
+  it('leaves no fragment of a token across the 200 command cut or the 300 error cut', () => {
+    const r = runHook(HOOK, {
+      tool_name: 'Bash',
+      tool_input: { command: 'echo ' + 'x'.repeat(184) + ' ' + STRIPE },
+      error: 'e'.repeat(290) + ' ' + STRIPE,
+      exit_code: 1,
+    });
+    expect(r.status, `stderr=${r.stderr}`).toBe(0);
+    const entry = JSON.parse(fs.readFileSync(tempQueue, 'utf8').trim());
+    expect(entry.command.length).toBeLessThanOrEqual(200);
+    expect(entry.error.length).toBeLessThanOrEqual(300);
+    expect(entry.command).not.toContain(STRIPE_HEAD);
+    expect(entry.error).not.toContain(STRIPE_HEAD);
+  });
+
+  it('keeps the same pattern key for an error with no secret in it', () => {
+    const error = 'EACCES: permission denied on /home/user/.config/app.json';
+    const r = runHook(HOOK, {
+      tool_name: 'Bash',
+      tool_input: { command: 'git push origin main' },
+      error,
+      exit_code: 1,
+    });
+    expect(r.status).toBe(0);
+    const entry = JSON.parse(fs.readFileSync(tempQueue, 'utf8').trim());
+    expect(entry.pattern_key).toBe(buildPatternKey('git', normalizeError(error)));
+  });
+
+  // og ruling condition 2: a hook run from the plugin data folder without
+  // lib/redact-text.cjs stores a fixed marker, never raw text, and exits 0.
+  it('stores a fixed marker and exits 0 when redact-text.cjs cannot load', () => {
+    const lone = path.join(tempDir, 'data', 'hooks');
+    fs.mkdirSync(lone, { recursive: true });
+    for (const f of ['feedback-queue-capture.cjs', 'hook-utils.cjs']) {
+      fs.copyFileSync(path.resolve(__dirname, '..', f), path.join(lone, f));
+    }
+    expect(fs.existsSync(path.join(tempDir, 'data', 'lib', 'redact-text.cjs'))).toBe(false);
+    const r = runHook(path.join(lone, 'feedback-queue-capture.cjs'), {
+      tool_name: 'Bash',
+      tool_input: { command: `echo ${GHP}` },
+      error: `bad ${GHP}`,
+      exit_code: 1,
+    });
+    expect(r.status, `stderr=${r.stderr}`).toBe(0);
+    const raw = fs.readFileSync(tempQueue, 'utf8');
+    expect(raw).not.toContain(GHP);
+    const entry = JSON.parse(raw.trim());
+    expect(entry.command).toBe('[redactor-unavailable]');
+    expect(entry.error).toBe('[redactor-unavailable]');
+  });
+
+  // A data folder holding the hook, with the given stub as lib/redact-text.cjs
+  // (null: no module at all).
+  function stubbedHook(stubSource) {
+    const data = path.join(tempDir, 'stub-data');
+    fs.mkdirSync(path.join(data, 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(data, 'lib'), { recursive: true });
+    for (const f of ['feedback-queue-capture.cjs', 'hook-utils.cjs']) {
+      fs.copyFileSync(path.resolve(__dirname, '..', f), path.join(data, 'hooks', f));
+    }
+    if (stubSource !== null) fs.writeFileSync(path.join(data, 'lib', 'redact-text.cjs'), stubSource);
+    return path.join(data, 'hooks', 'feedback-queue-capture.cjs');
+  }
+
+  // Without a working redactor the stored text is the marker, so a key built
+  // from it would merge every failure into one false recurring pattern. The
+  // line is keyed on its fixed category label instead.
+  it.each([
+    ['cannot load', null],
+    ['has no redactBounded export', 'module.exports = {};\n'],
+    ['throws from redactBounded', "module.exports = { redactBounded() { throw new Error('stub'); } };\n"],
+  ])('stores the marker, keys on the category label and exits 0 when redact-text.cjs %s', (_name, stub) => {
+    const hook = stubbedHook(stub);
+    const calls = [
+      { command: `echo ${GHP}`, error: `bad ${GHP}` },
+      { command: `npm publish ${GHP}`, error: `EACCES: permission denied ${GHP}` },
+    ];
+    for (const c of calls) {
+      const r = runHook(hook, { tool_name: 'Bash', tool_input: { command: c.command }, error: c.error, exit_code: 1 });
+      expect(r.status, `stderr=${r.stderr}`).toBe(0);
+    }
+    const raw = fs.readFileSync(tempQueue, 'utf8');
+    expect(raw).not.toContain(GHP);
+    const entries = raw.trim().split('\n').map((line) => JSON.parse(line));
+    expect(entries.map((e) => e.command)).toEqual(['[redactor-unavailable]', '[redactor-unavailable]']);
+    expect(entries.map((e) => e.error)).toEqual(['[redactor-unavailable]', '[redactor-unavailable]']);
+    expect(entries.map((e) => e.category)).toEqual(['unknown', 'shell-escape']);
+    expect(entries.map((e) => e.pattern_key)).toEqual(['unknown', 'shell-escape']);
+  });
+});

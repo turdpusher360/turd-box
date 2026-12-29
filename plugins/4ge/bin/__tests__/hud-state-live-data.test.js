@@ -30,9 +30,15 @@ describe('hud-state live-data extensions', () => {
     expect(state.session.rateLimits.sevenDay).toBe(0);
   });
 
-  it('buildCanonicalState defaults rateLimits to object when absent', () => {
+  it('buildCanonicalState defaults rateLimits to an object of null tiers when absent (no fake 0%)', () => {
     const state = buildCanonicalState({ session: {} });
-    expect(state.session.rateLimits).toEqual({ fiveHour: 0, sevenDay: 0, fiveHourResetsAt: null, sevenDayResetsAt: null });
+    expect(state.session.rateLimits).toEqual({ fiveHour: null, sevenDay: null, fiveHourResetsAt: null, sevenDayResetsAt: null });
+  });
+
+  it('buildCanonicalState keeps a null tier null and clamps a present one', () => {
+    const state = buildCanonicalState({ session: { rateLimits: { fiveHour: null, sevenDay: 140 } } });
+    expect(state.session.rateLimits.fiveHour).toBeNull();
+    expect(state.session.rateLimits.sevenDay).toBe(100);
   });
 
   it('buildCanonicalState preserves HUD context and rate history arrays', () => {

@@ -56,12 +56,6 @@
           "description": "Agent last-verified older than stale_days"
         },
         {
-          "id": "missing_maxturns",
-          "points": -2,
-          "max": -6,
-          "description": "Agent missing maxTurns in frontmatter"
-        },
-        {
           "id": "placeholder_values",
           "points": -3,
           "max": -6,

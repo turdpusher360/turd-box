@@ -1,6 +1,7 @@
 'use strict';
 
 const { resolvePalette, getTheme } = require('./hud-palette.cjs');
+const { coerceRoleBadge } = require('./role-badge.cjs');
 
 // --- Defaults ---
 const MAX_BASH_COLS = 79;
@@ -37,6 +38,10 @@ const DEFAULT_SESSION = {
   // null = unknown (no harness figure yet); 0 = a known, exhausted window.
   remainingTokens: null,
   cost: 0,
+  // CC stdin session_name (go-claude names it `<role>-S<N>`); the role badge fallback.
+  sessionName: '',
+  // Role badge spec from role-badge.cjs ({ role, text, ramp|solid }); null = no badge.
+  roleBadge: null,
 };
 const DEFAULT_OS = { overallHealth: 'unknown', bootFailed: false, bootTime: 0, capabilities: {}, vram: null, processes: null };
 const DEFAULT_FORGE = { active: false, phase: null, teammates: [], scope: null };
@@ -228,8 +233,9 @@ function buildCanonicalState(raw, opts) {
   const rateLimits = (rawRate === 'N/A')
     ? 'N/A'
     : {
-        fiveHour: clamp((rawRate && rawRate.fiveHour) || 0, 0, 100),
-        sevenDay: clamp((rawRate && rawRate.sevenDay) || 0, 0, 100),
+        // An absent tier stays null (no fake 0%); renderers guard on typeof number.
+        fiveHour: (rawRate && typeof rawRate.fiveHour === 'number') ? clamp(rawRate.fiveHour, 0, 100) : null,
+        sevenDay: (rawRate && typeof rawRate.sevenDay === 'number') ? clamp(rawRate.sevenDay, 0, 100) : null,
         fiveHourResetsAt: (rawRate && rawRate.fiveHourResetsAt != null) ? rawRate.fiveHourResetsAt : null,
         sevenDayResetsAt: (rawRate && rawRate.sevenDayResetsAt != null) ? rawRate.sevenDayResetsAt : null,
       };
@@ -262,6 +268,8 @@ function buildCanonicalState(raw, opts) {
     cost: typeof rawSession.cost === 'number' ? rawSession.cost : 0,
     linesAdded: typeof rawSession.linesAdded === 'number' ? rawSession.linesAdded : 0,
     linesRemoved: typeof rawSession.linesRemoved === 'number' ? rawSession.linesRemoved : 0,
+    sessionName: typeof rawSession.sessionName === 'string' ? rawSession.sessionName : '',
+    roleBadge: coerceRoleBadge(rawSession.roleBadge),
   };
 
   const rawOs = r.os || {};

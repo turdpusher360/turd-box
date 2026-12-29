@@ -1,6 +1,4 @@
 {
-  "generatedAt": "2026-10-13T15:30:25.457Z",
-  "sourceHead": "2114e9b4b403a659385436e659df1d147dc3b130",
   "files": {
     "lib/aisle/.gitignore": {
       "sourceSha256": "051f52b7c0fb350f7e8e5cd2e6aceb85e7cf198ff9062f9b52959eac14209671",
@@ -27,9 +25,19 @@
       "vendoredSha256": "6459730721e61011210a0389bfc4185cc6ada77a70e25501a55d8dd7a476f27b",
       "transformed": false
     },
+    "lib/aisle/broker/operator-signature.cjs": {
+      "sourceSha256": "aff641849f871fb5867513f332bcc4004820c94125093fab37376874a2396956",
+      "vendoredSha256": "aff641849f871fb5867513f332bcc4004820c94125093fab37376874a2396956",
+      "transformed": false
+    },
+    "lib/aisle/broker/operator-signers": {
+      "sourceSha256": "fd52db0d231232dd247001925ec8b555fb8f24d3da14ea4b5876bf6f4a5cd447",
+      "vendoredSha256": "fd52db0d231232dd247001925ec8b555fb8f24d3da14ea4b5876bf6f4a5cd447",
+      "transformed": false
+    },
     "lib/aisle/broker/token-store.cjs": {
-      "sourceSha256": "55732331aa624ec1801d63c69b3520dce05dc902da6818b305ccfd638c1eb2df",
-      "vendoredSha256": "55732331aa624ec1801d63c69b3520dce05dc902da6818b305ccfd638c1eb2df",
+      "sourceSha256": "896cbb730c81c473c5ae49b0a9a7771b26033456e14581b92fa9a85d2df7617f",
+      "vendoredSha256": "896cbb730c81c473c5ae49b0a9a7771b26033456e14581b92fa9a85d2df7617f",
       "transformed": false
     },
     "lib/aisle/canaries/A/hallucinated-package.json": {
@@ -163,8 +171,8 @@
       "transformed": false
     },
     "lib/aisle/core/boot.cjs": {
-      "sourceSha256": "d2f930fd7a43724a2e562ef2384af3f690dcfd8ddf0499aa504df373a370ff15",
-      "vendoredSha256": "44a8be6a21e7a3b5718a87a8afe0f37113a3696f113ca1a62f2277f5e9f26354",
+      "sourceSha256": "b3790d36e4de42f62262fcaecbf9286f100ea70857304d0f495b278ab17e8a73",
+      "vendoredSha256": "7d251869f7961f1bfd282d383173f7f1ef1035cd2ed163889aa284cef6141dc9",
       "transformed": true
     },
     "lib/aisle/core/config.cjs": {
@@ -233,8 +241,8 @@
       "transformed": false
     },
     "lib/aisle/ingress/policy.cjs": {
-      "sourceSha256": "3d386d5b26a9731c380603a88d92ca55325d88c80f313385aa1cd7f1d54ac690",
-      "vendoredSha256": "2d8e40324b5c1cf53ec0948b69c339932b0c1a360d9b73e44d6c724d43aa8dbf",
+      "sourceSha256": "3c93330aadb7bded4a0529b5a5a2d6acf72d2abf16fa6f223c5d659ef74fd641",
+      "vendoredSha256": "99fb754dd09d0e7d123f3b0caa498703e48aff3c86eaecdf5b4e98288053c7e3",
       "transformed": true
     },
     "lib/aisle/scanners/code-patterns.cjs": {
@@ -288,8 +296,8 @@
       "transformed": true
     },
     "lib/aisle/server.cjs": {
-      "sourceSha256": "5e3a925a1811994e4216eaded4fbf93182bc8a0719d6f49279ee664d937b70c8",
-      "vendoredSha256": "11f86a475377a75c35e8a03ecba572a8fd0ecb7e78deb214acc12a16df2671ac",
+      "sourceSha256": "6b6be36fb8b8f21f05f86087e1ee1edebd61b0fc086fdcf84e36117ee6191c6a",
+      "vendoredSha256": "b8858a9ce208fd093ec4432d0a19013057f32ca315ca338a69d756313af28381",
       "transformed": true
     },
     "lib/aisle/transforms.cjs": {
@@ -303,8 +311,8 @@
       "transformed": true
     },
     "lib/hook-utils.cjs": {
-      "sourceSha256": "20024c6457aceedeeb7242c61665b137c8f6071a21762db869b92bbd99a236ec",
-      "vendoredSha256": "8d90c567902d1a32a6694a203122714705b61008902e4244b9b9edc251842d7b",
+      "sourceSha256": "58918bac1003503cb9e827cfe66837864ed83aa0c41a4fc6271403e7e2a501fa",
+      "vendoredSha256": "25a081817f2f9c1a34359091689963c4a46832da6079a797210f3bea3778d57f",
       "transformed": true
     },
     "lib/os/capabilities/aisle.cjs": {
@@ -368,8 +376,8 @@
       "transformed": true
     },
     "lib/os/config/feedback-baseline.json": {
-      "sourceSha256": "c9253ba3c4ec29c6a9b7605791b6327303a9bbfe3211df5678d92ce6d1084723",
-      "vendoredSha256": "c9253ba3c4ec29c6a9b7605791b6327303a9bbfe3211df5678d92ce6d1084723",
+      "sourceSha256": "21c4e8d0d65825cf7905d486a86aca104762ad7d09fd092ae03dc924686e3b2c",
+      "vendoredSha256": "21c4e8d0d65825cf7905d486a86aca104762ad7d09fd092ae03dc924686e3b2c",
       "transformed": false
     },
     "lib/os/config/gates.json": {
@@ -453,23 +461,28 @@
       "transformed": false
     },
     "lib/os/registry/advisory-report.cjs": {
-      "sourceSha256": "d9a775600df15a3454f192505cc965f701b12255de1d6b2a9bcd3c6b427d8b68",
-      "vendoredSha256": "d9a775600df15a3454f192505cc965f701b12255de1d6b2a9bcd3c6b427d8b68",
+      "sourceSha256": "5a8cf5a9993865845e4e6ef64b381300bba97840f6f3d714063096bd3f17d7f7",
+      "vendoredSha256": "5a8cf5a9993865845e4e6ef64b381300bba97840f6f3d714063096bd3f17d7f7",
       "transformed": false
     },
     "lib/os/registry/check-runners.cjs": {
-      "sourceSha256": "179d1d0ad859159dddf580f4807080389596d2ccc269b9e98eb13cfaa2e2f223",
-      "vendoredSha256": "3477c1d957a274b90ab4c865f1badefac6990307584d3dd04d46a5e7448034b0",
+      "sourceSha256": "84bf2881e87e4a41d766da1ccb1309d3a6fa0682036d1a2f4418bbd00f123f9d",
+      "vendoredSha256": "7711cd4764b47f52201818366156f4a7ca22018edc8e0aa0ba456fc19619ebee",
       "transformed": true
     },
     "lib/os/registry/harness-gate-baseline.json": {
-      "sourceSha256": "6e4601911a3e498ff290f6e8a435721fde63cd83e7dc59b9b065221cc701edc1",
-      "vendoredSha256": "6e4601911a3e498ff290f6e8a435721fde63cd83e7dc59b9b065221cc701edc1",
+      "sourceSha256": "e6b9958718da985b5b8d78529703bccab62333357a7a9ab9eb5ddf0defafd2c6",
+      "vendoredSha256": "e6b9958718da985b5b8d78529703bccab62333357a7a9ab9eb5ddf0defafd2c6",
+      "transformed": false
+    },
+    "lib/os/registry/plugin-allowlist.json": {
+      "sourceSha256": "d34e66a4a5516b248d2178816b3f7988b3f4287b0ffd7c06ece3648a11b0da5c",
+      "vendoredSha256": "d34e66a4a5516b248d2178816b3f7988b3f4287b0ffd7c06ece3648a11b0da5c",
       "transformed": false
     },
     "lib/os/registry/register-loader.cjs": {
-      "sourceSha256": "b7e7560aae2d407e2bd016383c0ba0d42b408b3a6e69a85b3e4f40b4db8e14d8",
-      "vendoredSha256": "6bddedeab668b13713b94e266d5bfa07005ee5e1d37615cefb1b157fb0a9d5fe",
+      "sourceSha256": "6135368d2be4c83df25cc1803f80bb24951586f88a6ffa0020ae3e04f9221959",
+      "vendoredSha256": "96a82a78948f8f89a17d34849724b31ebcb0a75249c90866162bd7ca31b0a5a4",
       "transformed": true
     },
     "lib/os/scheduler/dag-executor.cjs": {
@@ -483,8 +496,8 @@
       "transformed": true
     },
     "lib/os/services/backlog-staleness.cjs": {
-      "sourceSha256": "4b2e1b85b4d74434475ad1c9935edf5e7fe394ff5723ddaa8cf9982d82dad30b",
-      "vendoredSha256": "8c708173bea3d8fa6272d563dcb9e69934e9fafcf6319b143dc965b61264bf06",
+      "sourceSha256": "04d60c086f711372c3faf84e18936bfbec8eed3512111efd4dda22a9bb4712fb",
+      "vendoredSha256": "82bfe773000b51f8059efae1fb979fcafcbe54f2d1f18283f13f589ed5aa34af",
       "transformed": true
     },
     "lib/os/services/backup-staleness.cjs": {
@@ -498,8 +511,8 @@
       "transformed": true
     },
     "lib/os/services/closeout-tripwire.cjs": {
-      "sourceSha256": "12299c2154888fa947c3ac7d01567ac0ec7230fa56e48d749f8818450cfa4b93",
-      "vendoredSha256": "3955b5b1b7117e371059e4a67b410f1868f4dabb5e43b4f861d7fe39c74008e0",
+      "sourceSha256": "de778000fa9b28b242aff6fd2854dac6ee3a04adf630b89364b74e2c706c30b3",
+      "vendoredSha256": "d95e7efac19a7bd3b2e280dd56364fbc025ef29cd88d3401c8ea1f86b63fe81d",
       "transformed": true
     },
     "lib/os/services/context-plane-liveness.cjs": {
@@ -507,10 +520,25 @@
       "vendoredSha256": "e45f84f4a2caedd058f0827b9f487c3cad71c7c3e4e28826c12ea5cfc62c7b6f",
       "transformed": true
     },
-    "lib/os/services/feedback-ratchet.cjs": {
-      "sourceSha256": "3ef25acdceee14d547994bb20c0d09e3ce534c965e140c2b630e3445ed45bace",
-      "vendoredSha256": "ec7de1823fd2b5d998cfb012d847e9ec4b875b9b1168e503f56287f4b124abf1",
+    "lib/os/services/continuity-caps.cjs": {
+      "sourceSha256": "fc19ddb355c512b32b7e0e9cd78c66cc100d3dd13489e18c071c5f5853ecd973",
+      "vendoredSha256": "fc19ddb355c512b32b7e0e9cd78c66cc100d3dd13489e18c071c5f5853ecd973",
+      "transformed": false
+    },
+    "lib/os/services/continuity-reads.cjs": {
+      "sourceSha256": "8eae7b7cd27c8380f7bcf1a95f2dcad822f56b5823474d3daab2a79b1857caa8",
+      "vendoredSha256": "3b31c41516b259e9ea030d067e54b947423c1f6573b1b4e6ba76edb02de7e7d0",
       "transformed": true
+    },
+    "lib/os/services/feedback-ratchet.cjs": {
+      "sourceSha256": "7f57ca9422295857609c359b5e037cdb61b555b64df044f64448d761aa549344",
+      "vendoredSha256": "a95799543a20d4e997f49f2711a4ec418e40d64f7d6e870532c55e0865ea6894",
+      "transformed": true
+    },
+    "lib/os/services/fits-now.cjs": {
+      "sourceSha256": "6a2bd42e45a6694eebb1e666708a3218d90ada0d40db625395e61c134aa653ba",
+      "vendoredSha256": "6a2bd42e45a6694eebb1e666708a3218d90ada0d40db625395e61c134aa653ba",
+      "transformed": false
     },
     "lib/os/services/heartbeat-registry.cjs": {
       "sourceSha256": "16d2cd531cc410947469a327826eb6cff84be3e1864811cc5ba18384d4407706",
@@ -532,19 +560,49 @@
       "vendoredSha256": "9f167a06e5ddec04f2a69fb74c6a9924337ca8ab811a71552e4b2b76642fbc79",
       "transformed": false
     },
+    "lib/os/services/open-orders.cjs": {
+      "sourceSha256": "752f478d71f6afc9a71d7af1543e296c4c628ab6a3741f0f6ba56bdbf9ac7bc2",
+      "vendoredSha256": "752f478d71f6afc9a71d7af1543e296c4c628ab6a3741f0f6ba56bdbf9ac7bc2",
+      "transformed": false
+    },
     "lib/os/services/operator-queue.cjs": {
       "sourceSha256": "d3002bdf7747211709d3d8619df7baecbe87421d89b6419e157eda644a2bf958",
       "vendoredSha256": "d3002bdf7747211709d3d8619df7baecbe87421d89b6419e157eda644a2bf958",
       "transformed": false
     },
-    "lib/os/services/sentinel-heartbeat.cjs": {
-      "sourceSha256": "bc4e85d1b9f495098d4490c6765c91ee09d338a14214fee5c60bf26fc9f8d00b",
-      "vendoredSha256": "3a45c82e622478ffb4a1dc6de00bd0cc1ed7964a1527479549b3de4aa6cd2bb0",
+    "lib/os/services/reconcile-digest.cjs": {
+      "sourceSha256": "444c20ccf7b1fd239a8dad563e30c2d2bc116c8b20391c0dfd03f13eaa9ae99a",
+      "vendoredSha256": "444c20ccf7b1fd239a8dad563e30c2d2bc116c8b20391c0dfd03f13eaa9ae99a",
+      "transformed": false
+    },
+    "lib/os/services/rig-mode-brief.cjs": {
+      "sourceSha256": "6474788f4e00894ceccd28896fafd4bebb5d77c2fbca90d3602bbdab9ab6e46a",
+      "vendoredSha256": "bce80dfee73d5ee40048c1ac9b4c784e39392cbdf4ae224f3ba2ff421541d13b",
       "transformed": true
     },
+    "lib/os/services/rig-mode-policy.cjs": {
+      "sourceSha256": "6b431cbbf6372d4b328c561e0d71f52e292cb272d372915a8e4df829a363acc6",
+      "vendoredSha256": "ed37e29db1742f25504617efa209618ea284caa8f9f7d8472ed69af5d2c6ef89",
+      "transformed": true
+    },
+    "lib/os/services/seat-packet.cjs": {
+      "sourceSha256": "3ec53b751ae5624dbfd891f69b74c2f34ad2631e0ede7dbea4adc0131ceac418",
+      "vendoredSha256": "4ae91528fa059bfeb928707d287613ff61b2b3fd981f0d39ec70be09cf8b9134",
+      "transformed": true
+    },
+    "lib/os/services/sentinel-catchup.cjs": {
+      "sourceSha256": "0af078bb2ac46800009b5e35232d3a58a3efbed8a79586f558d4faed793ae27f",
+      "vendoredSha256": "901b200c7c433351bbc6328cc29e929367e3631988e0454a62b50a6576dbaf19",
+      "transformed": true
+    },
+    "lib/os/services/sentinel-heartbeat.cjs": {
+      "sourceSha256": "5c3321001861aaf9f8391ff78f95e1541310f3c0ac6eaa9eba61e00513a849fb",
+      "vendoredSha256": "5c3321001861aaf9f8391ff78f95e1541310f3c0ac6eaa9eba61e00513a849fb",
+      "transformed": false
+    },
     "lib/os/services/strand-o-meter.cjs": {
-      "sourceSha256": "7d830361fa0450ea6cf42d691cdce925eb4a3e7a8052f0d8ef75b5717a51e68a",
-      "vendoredSha256": "58af12a7e10587c97327bf21cb4e7e93802176a5b20f439c813ac2663f4c15d6",
+      "sourceSha256": "f9a755d36dd9731b8bf719f58101b6793dd0c83f17ef9670de1722e17c193795",
+      "vendoredSha256": "a16a2bcaf9e4f1268dc2e984004efbca907e7fc05eda406655267ceb1b225fcf",
       "transformed": true
     },
     "lib/os/services/work-product-router.cjs": {
@@ -558,8 +616,8 @@
       "transformed": true
     },
     "scripts/pin-hooks.cjs": {
-      "sourceSha256": "60bc57164c45529aec166afe8663d51503717c5a6fe34b2cf7a142f215543223",
-      "vendoredSha256": "dd5fd715cbf7043ddbeaba7a3b5adafc302663f03bec2eae46124b82be64c2e4",
+      "sourceSha256": "3c6840080720647aa7893a4a2aa8dcbe72b2d40a4a8b683870f52f7a5c5ffbe7",
+      "vendoredSha256": "fe1cf0fee3236f1602603445871566441484e3b5db733625c5d705e645fccb4f",
       "transformed": true
     }
   }

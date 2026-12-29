@@ -25,9 +25,11 @@ const _pluginRoot = process.env.CLAUDE_PLUGIN_DATA || process.env.CLAUDE_PLUGIN_
     const payload = await readStdinJson();
     const cwd = (payload && payload.cwd) || process.cwd();
 
+    // Refresh only the prompting session's own message slot; one
+    // session's prompt never extends another session's bubble.
     const cs = require(path.join(_pluginRoot, 'bin', 'companion-state.cjs'));
     if (typeof cs.refreshMessage === 'function') {
-      cs.refreshMessage();
+      cs.refreshMessage(payload && payload.session_id);
     }
 
     // Mark session active so the HUD's time-based animations (breath, shimmer,

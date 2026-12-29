@@ -13,13 +13,40 @@
  * Dry-run is the default. Pass --apply to mutate. The default target root is
  * the current working directory so the installed plugin can operate on the
  * active project; set CONTINUITY_ROOT to override.
+ *
+ * The caps and the sprint-row rule come from continuity-caps.cjs, the one source
+ * the repo rotator reads too: the plugin's vendored copy first, then the dev
+ * checkout's lib/os copy. When neither loads, the run aborts before any rotation.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-const KEEP_ROWS = 6;
-const KEEP_DECISIONS = 50;
+const CAPS_CANDIDATES = [
+  path.join(__dirname, '..', 'vendor', 'lib', 'os', 'services', 'continuity-caps.cjs'),
+  path.join(__dirname, '..', '..', '..', 'lib', 'os', 'services', 'continuity-caps.cjs'),
+];
+
+/** The first candidate that loads and has the expected shape, else null. */
+function loadCaps() {
+  for (const p of CAPS_CANDIDATES) {
+    if (!fs.existsSync(p)) continue;
+    try {
+      const caps = require(p);
+      if (Number.isSafeInteger(caps.KEEP_ROWS) && Number.isSafeInteger(caps.KEEP_DECISIONS) && typeof caps.findSprintRows === 'function') {
+        return caps;
+      }
+    } catch {
+      // A copy that does not load counts as absent; try the next one.
+    }
+  }
+  return null;
+}
+
+let KEEP_ROWS = 0;
+let KEEP_DECISIONS = 0;
+/** @type {(lines: string[]) => { sprintIdx: number, rowStarts: number[], end: number }} */
+let findSprintRows = () => ({ sprintIdx: -1, rowStarts: [], end: 0 });
 
 const ROOT = process.env.CONTINUITY_ROOT || process.cwd();
 const TASKING = path.join(ROOT, 'TASKING.md');
@@ -70,16 +97,8 @@ function rotateTasking() {
   }
   const liveRaw = fs.readFileSync(TASKING, 'utf8');
   const live = liveRaw.split('\n');
-  const sprintIdx = live.findIndex((l) => l.startsWith('## Current Sprint'));
+  const { sprintIdx, rowStarts, end } = findSprintRows(live);
   if (sprintIdx === -1) fail('tasking: no ## Current Sprint heading');
-
-  const rowStarts = [];
-  let end = live.length;
-  for (let i = sprintIdx + 1; i < live.length; i++) {
-    const l = live[i];
-    if (/^#{1,3} /.test(l) || l.startsWith('> **Archive pointer')) { end = i; break; }
-    if (/^\d{4}-\d{2}-\d{2} /.test(l)) rowStarts.push(i);
-  }
   if (rowStarts.length <= KEEP_ROWS) {
     out(`tasking: ${rowStarts.length} sprint rows <= cap ${KEEP_ROWS} - nothing to rotate`);
     return;
@@ -107,7 +126,12 @@ function rotateTasking() {
   writeAtomic(TASKING, liveOut);
 }
 
-out(`[rotate-continuity] mode: ${APPLY ? 'APPLY' : 'dry-run (pass --apply to execute)'}`);
-rotateDecisions();
-rotateTasking();
-out('[rotate-continuity] done');
+if (require.main === module) {
+  const caps = loadCaps();
+  if (!caps) fail(`continuity caps not found; looked in ${CAPS_CANDIDATES.join(' and ')}`);
+  ({ KEEP_ROWS, KEEP_DECISIONS, findSprintRows } = caps);
+  out(`[rotate-continuity] mode: ${APPLY ? 'APPLY' : 'dry-run (pass --apply to execute)'}`);
+  rotateDecisions();
+  rotateTasking();
+  out('[rotate-continuity] done');
+}

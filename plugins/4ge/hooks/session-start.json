@@ -1,0 +1,10 @@
+{
+  "sync": { "file": "sync-to-data.cjs", "timeout": 10 },
+  "hooks": [
+    { "file": "os-boot.cjs", "timeout": 15 },
+    { "file": "file-integrity-guard.cjs", "args": ["boot"], "timeout": 15 },
+    { "file": "whats-new.cjs", "timeout": 5 },
+    { "file": "telemetry-session.cjs", "timeout": 3 },
+    { "file": "license-refresh.cjs", "timeout": 5 }
+  ]
+}

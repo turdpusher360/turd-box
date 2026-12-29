@@ -82,6 +82,277 @@ function writeTranscript(rel, lines) {
   return p;
 }
 
+function writePlanState(rel, value) {
+  const p = path.join(tmpRoot, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, typeof value === 'string' ? value : JSON.stringify(value));
+  return p;
+}
+
+function planState(over = {}) {
+  return {
+    updated_at: '2026-01-01T10:49:00.000Z',
+    available: true,
+    plan: 'Max',
+    five_hour: { pct: 20, resets_at: '2026-01-01T11:40:00.000Z' },
+    seven_day: { pct: 84, resets_at: '2026-01-04T20:26:00.000Z' },
+    posture: 'ABUNDANT',
+    ...over,
+  };
+}
+
+function readPlanUsage(opts = {}) {
+  return meter.readPlanUsage({
+    env: { HOME: path.join(tmpRoot, 'missing-home') },
+    ...opts,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Plan usage state
+// ---------------------------------------------------------------------------
+
+describe('readPlanUsage', () => {
+  it.each([
+    ['aBcD1234', 'abcd1234'],
+    ['99999999', '99999999'],
+    [null, undefined],
+    [12345678, undefined],
+    ['abcd1234@example.invalid', undefined],
+    ['abcd1234\n', undefined],
+    ['abcd123', undefined],
+    [{ id: 'abcd1234' }, undefined],
+  ])('preserves only a valid cached plan login tag: %j', (account8, expected) => {
+    const statePath = writePlanState('tagged/usage-state.json', planState({ account8 }));
+    const value = readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') });
+    expect(value.available).toBe(true);
+    expect(value.account8).toBe(expected);
+  });
+
+  it('resolves explicit path before env before project/cwd defaults', () => {
+    const env = {
+      FORGE_USAGE_STATE: '/env/usage-state.json',
+      CLAUDE_PROJECT_DIR: '/project',
+    };
+    expect(meter.resolvePlanUsagePath({ statePath: '/explicit/state.json', env, cwd: '/cwd' }))
+      .toBe('/explicit/state.json');
+    expect(meter.resolvePlanUsagePath({ env, cwd: '/cwd' })).toBe('/env/usage-state.json');
+    expect(meter.resolvePlanUsagePath({ env: { CLAUDE_PROJECT_DIR: '/project' }, cwd: '/cwd' }))
+      .toBe(path.join('/project', '_runs', 'os', 'usage-state.json'));
+    expect(meter.resolvePlanUsagePath({ env: {}, cwd: '/cwd' }))
+      .toBe(path.join('/cwd', '_runs', 'os', 'usage-state.json'));
+  });
+
+  it('returns only the stable public shape and computes age from the injected clock', () => {
+    const statePath = writePlanState('plan/usage-state.json', {
+      ...planState(),
+      unrelated_secret: 'NEVER_RETURN_THIS',
+    });
+
+    const value = readPlanUsage({
+      statePath,
+      now: Date.parse('2026-01-01T10:50:00.000Z'),
+    });
+
+    expect(value).toEqual({
+      available: true,
+      plan: 'Max',
+      fiveHour: { pct: 20, resetsAt: '2026-01-01T11:40:00.000Z', expired: false },
+      sevenDay: { pct: 84, resetsAt: '2026-01-04T20:26:00.000Z', expired: false },
+      updatedAt: '2026-01-01T10:49:00.000Z',
+      ageMs: 60_000,
+      stale: false,
+      error: null,
+    });
+    expect(JSON.stringify(value)).not.toContain('NEVER_RETURN_THIS');
+    expect(value).not.toHaveProperty('posture');
+  });
+
+  it.each([
+    ['missing state file', 'missing/usage-state.json', null, 'missing state file'],
+    ['unreadable state file', 'directory', 'directory', 'unreadable state file'],
+    ['invalid JSON', 'bad/usage-state.json', '{ broken', 'invalid JSON'],
+    ['available false', 'off/usage-state.json', planState({ available: false }), 'state unavailable'],
+    ['non-boolean available', 'non-boolean/usage-state.json', planState({ available: 1 }), 'state unavailable'],
+    ['hostile plan', 'hostile-plan/usage-state.json', planState({ plan: 'Max\u202eRED' }), 'invalid state'],
+    ['calendar-invalid updated_at', 'invalid-updated-at/usage-state.json', planState({
+      updated_at: '2026-02-31T10:49:00.000Z',
+    }), 'invalid state'],
+    ['future updated_at', 'future-updated-at/usage-state.json', planState({
+      updated_at: '2026-01-01T10:55:00.001Z',
+    }), 'invalid state'],
+  ])('degrades %s to the stable unavailable shape', (_label, rel, value, error) => {
+    const statePath = path.join(tmpRoot, rel);
+    if (value === 'directory') fs.mkdirSync(statePath, { recursive: true });
+    else if (value !== null) writePlanState(rel, value);
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') })).toEqual({
+      available: false,
+      plan: null,
+      fiveHour: null,
+      sevenDay: null,
+      updatedAt: null,
+      ageMs: null,
+      stale: false,
+      error,
+    });
+  });
+
+  it('keeps valid windows when the producer supplies a null plan', () => {
+    const statePath = writePlanState('null-plan/usage-state.json', planState({ plan: null }));
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') }))
+      .toMatchObject({
+        available: true,
+        plan: null,
+        fiveHour: { pct: 20, expired: false },
+        sevenDay: { pct: 84, expired: false },
+        error: null,
+      });
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['numeric', 123],
+    ['boolean', true],
+    ['array', ['Max']],
+    ['object', {}],
+    ['empty string', ''],
+  ])('rejects a %s plan as invalid state', (_label, plan) => {
+    const statePath = writePlanState('invalid-plan/usage-state.json', planState({ plan }));
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') }))
+      .toMatchObject({ available: false, error: 'invalid state' });
+  });
+
+  it('rejects a calendar-invalid updated_at without the future-skew guard masking it', () => {
+    const statePath = writePlanState('invalid-november/usage-state.json', planState({
+      updated_at: '2025-11-31T10:49:00.000Z',
+    }));
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2025-12-01T10:50:00.000Z') }))
+      .toMatchObject({ available: false, error: 'invalid state' });
+  });
+
+  it('rejects non-regular and oversized state files before reading their contents', () => {
+    const directoryPath = path.join(tmpRoot, 'non-regular');
+    fs.mkdirSync(directoryPath, { recursive: true });
+    const oversizedPath = writePlanState('oversized/usage-state.json', 'x'.repeat(64 * 1024 + 1));
+
+    expect(readPlanUsage({ statePath: directoryPath, now: 0 }))
+      .toMatchObject({ available: false, error: 'unreadable state file' });
+    expect(readPlanUsage({ statePath: oversizedPath, now: 0 }))
+      .toMatchObject({ available: false, error: 'invalid state file' });
+  });
+
+  it('caps actual state reads even when fstat reports a zero-byte regular file', () => {
+    const statePath = writePlanState('size-zero/usage-state.json', 'x'.repeat(64 * 1024 + 1));
+    const statSpy = vi.spyOn(fs, 'fstatSync').mockReturnValue({ isFile: () => true, size: 0 });
+
+    try {
+      expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') }))
+        .toMatchObject({ available: false, error: 'invalid state file' });
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  it('classifies ENOTDIR as a missing state file', () => {
+    const pathComponent = writePlanState('not-a-directory', 'plain file');
+    const statePath = path.join(pathComponent, 'usage-state.json');
+
+    expect(readPlanUsage({ statePath, now: 0 }))
+      .toMatchObject({ available: false, error: 'missing state file' });
+  });
+
+  it.each([
+    ['missing five-hour window', { five_hour: null }, null, { pct: 84, resetsAt: '2026-01-04T20:26:00.000Z', expired: false }],
+    ['missing weekly window', { seven_day: null }, { pct: 20, resetsAt: '2026-01-01T11:40:00.000Z', expired: false }, null],
+    ['negative five-hour percentage', { five_hour: { pct: -1, resets_at: '2026-01-01T11:40:00.000Z' } }, null, { pct: 84, resetsAt: '2026-01-04T20:26:00.000Z', expired: false }],
+    ['non-numeric weekly percentage', { seven_day: { pct: '84', resets_at: '2026-01-04T20:26:00.000Z' } }, { pct: 20, resetsAt: '2026-01-01T11:40:00.000Z', expired: false }, null],
+    ['five-hour percentage above the safety cap', { five_hour: { pct: 1000.1, resets_at: '2026-01-01T11:40:00.000Z' } }, null, { pct: 84, resetsAt: '2026-01-04T20:26:00.000Z', expired: false }],
+    ['calendar-invalid weekly reset', { seven_day: { pct: 84, resets_at: '2026-02-31T20:26:00.000Z' } }, { pct: 20, resetsAt: '2026-01-01T11:40:00.000Z', expired: false }, null],
+    ['five-hour reset at hour 24', { five_hour: { pct: 20, resets_at: '2026-01-01T24:00:00.000Z' } }, null, { pct: 84, resetsAt: '2026-01-04T20:26:00.000Z', expired: false }],
+    ['weekly reset beyond eight days', { seven_day: { pct: 84, resets_at: '2026-01-09T10:49:00.001Z' } }, { pct: 20, resetsAt: '2026-01-01T11:40:00.000Z', expired: false }, null],
+  ])('keeps valid plan data when the state has %s', (_label, over, fiveHour, sevenDay) => {
+    const statePath = writePlanState(`partial-${_label.replaceAll(' ', '-')}/usage-state.json`, planState(over));
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') }))
+      .toMatchObject({ available: true, fiveHour, sevenDay, error: null });
+  });
+
+  it('marks each rolled-over window expired without discarding the other window', () => {
+    const statePath = writePlanState('expired/usage-state.json', planState({
+      five_hour: { pct: 97, resets_at: '2026-01-01T10:45:00.000Z' },
+    }));
+
+    expect(readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') }))
+      .toMatchObject({
+        fiveHour: { pct: null, resetsAt: '2026-01-01T10:45:00.000Z', expired: true },
+        sevenDay: { expired: false },
+      });
+  });
+
+  it('marks a window expired when its reset is exactly now', () => {
+    const statePath = writePlanState('reset-boundary/usage-state.json', planState({
+      five_hour: { pct: 97, resets_at: '2026-01-01T10:50:00.000Z' },
+    }));
+
+    const value = readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:50:00.000Z') });
+    expect(value.fiveHour.expired).toBe(true);
+    expect(value).toMatchObject({ fiveHour: { pct: null }, sevenDay: { expired: false } });
+  });
+
+  it('uses credential mtime only to mark a cache from the previous login stale', () => {
+    const home = path.join(tmpRoot, 'home');
+    const credentialsPath = path.join(home, '.claude', '.credentials.json');
+    fs.mkdirSync(path.dirname(credentialsPath), { recursive: true });
+    fs.writeFileSync(credentialsPath, 'CONTENTS_MUST_NOT_BE_READ');
+    fs.utimesSync(credentialsPath, new Date('2026-01-01T10:50:00.000Z'), new Date('2026-01-01T10:50:00.000Z'));
+    const statePath = writePlanState('login-stale/usage-state.json', planState());
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+
+    try {
+      const value = meter.readPlanUsage({
+        statePath,
+        env: { HOME: home },
+        now: Date.parse('2026-01-01T10:50:00.000Z'),
+      });
+
+      expect(value).toMatchObject({ available: true, stale: true });
+      expect(readSpy.mock.calls.some(([candidate]) => path.resolve(String(candidate)) === path.resolve(credentialsPath)))
+        .toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('clamps tolerated clock skew to zero age and rejects skew beyond five minutes', () => {
+    const toleratedPath = writePlanState('clock-skew-tolerated/usage-state.json', planState({
+      updated_at: '2026-01-01T10:55:00.000Z',
+    }));
+    const rejectedPath = writePlanState('clock-skew-rejected/usage-state.json', planState({
+      updated_at: '2026-01-01T10:55:00.001Z',
+    }));
+    const now = Date.parse('2026-01-01T10:50:00.000Z');
+
+    expect(readPlanUsage({ statePath: toleratedPath, now })).toMatchObject({ ageMs: 0, stale: false });
+    expect(readPlanUsage({ statePath: rejectedPath, now }))
+      .toMatchObject({ available: false, error: 'invalid state' });
+  });
+
+  it('marks state stale only when its age exceeds 30 minutes', () => {
+    const statePath = writePlanState('stale/usage-state.json', planState({
+      updated_at: '2026-01-01T10:00:00.000Z',
+    }));
+    const atBoundary = readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:30:00.000Z') });
+    const beyondBoundary = readPlanUsage({ statePath, now: Date.parse('2026-01-01T10:30:00.001Z') });
+
+    expect(atBoundary).toMatchObject({ ageMs: meter.PLAN_USAGE_STALE_MS, stale: false });
+    expect(beyondBoundary).toMatchObject({ ageMs: meter.PLAN_USAGE_STALE_MS + 1, stale: true });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Default-root discovery diagnostics
 // ---------------------------------------------------------------------------
@@ -452,6 +723,16 @@ describe('loadPricing', () => {
     // Suffixed ids follow the longest prefix: the 5.5 row, never the shorter claude-sonnet-5 row.
     expect(meter.resolveModelPricing(shipped, 'claude-sonnet-5-5[1m]')).toBe(shipped.models['claude-sonnet-5-5']);
     expect(meter.resolveModelPricing(shipped, 'claude-sonnet-5-5-20260928')).toBe(shipped.models['claude-sonnet-5-5']);
+  });
+
+  it('shipped config prices the 5.6 models on their own rows, never as the banned 5 models (relationships only)', () => {
+    const shipped = meter.loadPricing({ env: {} });
+    for (const [id, banned] of [['claude-opus-5-6', 'claude-opus-5'], ['claude-sonnet-5-6', 'claude-sonnet-5']]) {
+      expect(shipped.models[id], `${id} has an explicit row`).toBeTruthy();
+      expect(meter.resolveModelPricing(shipped, id), id).toBe(shipped.models[id]);
+      expect(meter.resolveModelPricing(shipped, `${id}[1m]`), id).toBe(shipped.models[id]);
+      expect(meter.resolveModelPricing(shipped, id), id).not.toBe(shipped.models[banned]);
+    }
   });
 });
 
@@ -858,9 +1139,10 @@ describe('mtime prefilter parity with full scan', () => {
 // ---------------------------------------------------------------------------
 
 describe('source text hygiene', () => {
-  it('usage-meter.cjs and usage.cjs contain no raw control bytes', () => {
+  it('usage-meter.cjs, usage-screen.cjs and usage.cjs contain no raw control bytes', () => {
     const sources = [
       _require.resolve('../usage-meter.cjs'),
+      _require.resolve('../usage-screen.cjs'),
       _require.resolve('../../bin/usage.cjs'),
     ];
     for (const src of sources) {
@@ -873,5 +1155,51 @@ describe('source text hygiene', () => {
         }
       }
     }
+  });
+});
+
+describe('session metadata (opt-in)', () => {
+  const UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let dir;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-meta-'));
+  });
+  afterEach(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+
+  it('extractSessionMeta copies only id plus label, account or entrypoint', () => {
+    expect(meter.extractSessionMeta({ type: 'agent-name', agentName: 'lead-S1', sessionId: 's1' }))
+      .toEqual({ sessionId: 's1', label: 'lead-S1' });
+    expect(meter.extractSessionMeta({ type: 'custom-title', customTitle: 'og\u001b[31m-x\u2028', sessionId: 's1' }))
+      .toEqual({ sessionId: 's1', label: 'og[31m-x' });
+    expect(meter.extractSessionMeta({ type: 'session-owner', accountUuid: UUID, organizationUuid: UUID, sessionId: 's1' }))
+      .toEqual({ sessionId: 's1', accountUuid: UUID });
+    expect(meter.extractSessionMeta({ type: 'session-owner', accountUuid: 'not-a-uuid', sessionId: 's1' })).toBeNull();
+    expect(meter.extractSessionMeta({ type: 'assistant', entrypoint: 'sdk-cli', sessionId: 's1' }))
+      .toEqual({ sessionId: 's1', entrypoint: 'sdk-cli' });
+    expect(meter.extractSessionMeta({ type: 'assistant', entrypoint: 'sdk-cli', sessionId: 's1', isSidechain: true })).toBeNull();
+    expect(meter.extractSessionMeta({ type: 'agent-name', agentName: 'x', sessionId: 'bad id\n' })).toBeNull();
+    expect(meter.extractSessionMeta({ type: 'agent-name', agentName: 'x'.repeat(500), sessionId: 's1' }).label.length).toBeLessThanOrEqual(80);
+  });
+
+  it('loadEntries adds sessionMeta only when asked; the newest file label wins', async () => {
+    const older = path.join(dir, 'a.jsonl');
+    const newer = path.join(dir, 'b.jsonl');
+    fs.writeFileSync(older, [
+      JSON.stringify({ type: 'agent-name', agentName: 'og-first', sessionId: 's1' }),
+      JSON.stringify({ type: 'session-owner', accountUuid: UUID, sessionId: 's1' }),
+      line({ msgId: 'm1', reqId: 'r1', input: 10, sessionId: 's1' }),
+    ].join('\n') + '\n');
+    fs.writeFileSync(newer, JSON.stringify({ type: 'agent-name', agentName: 'og-second', sessionId: 's1' }) + '\n');
+    const t = Date.now() / 1000;
+    fs.utimesSync(older, t - 100, t - 100);
+    fs.utimesSync(newer, t, t);
+    const plain = await meter.loadEntries({ dirs: [dir] });
+    expect(plain).not.toHaveProperty('sessionMeta');
+    const withMeta = await meter.loadEntries({ dirs: [dir], sessionMeta: true });
+    expect(withMeta.entries.length).toBe(plain.entries.length);
+    expect(withMeta.sessionMeta.s1.label).toBe('og-second');
+    expect(withMeta.sessionMeta.s1.accounts).toEqual([UUID]);
   });
 });

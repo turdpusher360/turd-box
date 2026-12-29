@@ -73,28 +73,41 @@ function parseLastReconciledSession(text) {
 }
 
 /**
+ * The cartridge's checked content as JSON text, or null. The number read from
+ * it goes into a boot line the model reads, so a file whose checksum is missing
+ * or wrong gives none. The parsed value is used, never the raw text.
+ * @param {string} cartridgePath
+ * @returns {string|null}
+ */
+function readCheckedCartridgeText(cartridgePath) {
+  try {
+    const { checkCartridgeFile } = require('../../../../lib/cartridge-digest.cjs');
+    const { cartridge } = checkCartridgeFile(cartridgePath);
+    return cartridge ? JSON.stringify(cartridge) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Derive the current session number from _runs/session-cartridge.json.
  *
  * The cartridge has no single dedicated "current session number" field --
  * inspected upstream: `decisions[].session` is populated on some older entries
  * and absent on the newest ones, so it is not a reliable structured field to
  * key off. The signal that IS reliable in practice is the highest S###
- * token found anywhere in the cartridge's raw JSON text -- session numbers
+ * token found anywhere in the cartridge's checked JSON text -- session numbers
  * get mentioned in decision/summary prose even on entries where the
  * structured `session` field is empty. Falls back to null if the file is
- * missing, unparseable as text, or contains no S### token at all.
+ * missing, has no matching checksum, or contains no S### token at all.
  *
  * @param {string} cartridgePath - Absolute path to _runs/session-cartridge.json
  * @returns {number|null}
  */
 function getCurrentSessionNumber(cartridgePath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(cartridgePath, 'utf8');
-  } catch {
-    return null;
-  }
-  const matches = raw.match(/S(\d{3,4})\b/g);
+  const text = readCheckedCartridgeText(cartridgePath);
+  if (text === null) return null;
+  const matches = text.match(/S(\d{3,4})\b/g);
   if (!matches || matches.length === 0) return null;
   let max = null;
   for (const m of matches) {
@@ -147,7 +160,7 @@ function checkBacklogStaleness(opts) {
     if (lastReconciled === null) {
       result.warning =
         'BACKLOG.md has no reconcile marker (expected "Last-reconciled: S<N>", ' +
-        '"reconciled as of S<N>" or "Reconciled <date> through S<N>") — run /reconcile';
+        '"reconciled as of S<N>" or "Reconciled <date> through S<N>") — run /4ge:reconcile';
       return result;
     }
     if (currentSession === null) return result;
@@ -158,7 +171,7 @@ function checkBacklogStaleness(opts) {
     if (gap > threshold) {
       result.warning =
         `BACKLOG.md last reconciled S${lastReconciled}, current session ~S${currentSession} ` +
-        `(${gap} sessions stale) — run /reconcile`;
+        `(${gap} sessions stale) — run /4ge:reconcile`;
     }
 
     return result;

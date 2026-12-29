@@ -259,8 +259,10 @@ const fs = require('fs');
 
 const PRESET_NAMES = Object.keys(PRESETS);
 
-// Disk persistence: reads/writes plugins/4ge/.data/theme.json
-const THEME_FILE = path.join(__dirname, '..', '.data', 'theme.json');
+// Disk persistence: reads/writes plugins/4ge/.data/theme.json, or the file that
+// FORGE_HUD_THEME_FILE names. Tests set it to a temp path, so a test that changes
+// the theme never reaches the tree file another test's child process reads (BL-1031).
+const THEME_FILE = process.env.FORGE_HUD_THEME_FILE || path.join(__dirname, '..', '.data', 'theme.json');
 
 // Module-level in-memory theme — initialized from disk on load
 let _currentTheme = (() => {

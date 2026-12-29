@@ -1,6 +1,6 @@
 ---
 description: "4ge ecosystem — forge orchestration + OS operations"
-argument-hint: "run <task> | resume | park | os | eject <type> <name> | adopt <type> <name> | status | trust | mode [code|review|ship|maintain] | board [history|refresh] | projections [advisory|auto-at-stop-lines]"
+argument-hint: "run <task> | resume | park | os [health|caps|scene] | eject <type> <name> | adopt <type> <name> | status | stats | trust [reset|set <level>] | wins | mode [code|review|ship|maintain] | board [history|refresh] | projections [advisory|auto-at-stop-lines] | (empty for menu)"
 paths: ["plugins/4ge/**"]
 ---
 

@@ -51,7 +51,7 @@ This is state-compatibility scaffolding for Anvil and does **not** replace exist
 | Command | Tier | Description |
 |---------|------|-------------|
 | `/4ge` | Free | 4ge ecosystem command — Forge orchestration + OS operations |
-| `/help` | Free | Command index and usage guide |
+| `/help` | Free | Front door menu to every hub, plus the command index and usage guide |
 | `/recall` | Free | Guided Knowledge hub — memory search, repo map, budget (or `/recall <query>` for dev-memory search) |
 | `/debug` | Free | Systematic root-cause analysis |
 | `/recompile` | Free | Rebuild the task lock from your recent messages after drift or a heated correction |
@@ -71,21 +71,23 @@ This is state-compatibility scaffolding for Anvil and does **not** replace exist
 | `/lint` | Free | Show rule follow-through rates and suggest demotions |
 | `/lounge` | Free | Legacy redirect; use `--lounge` on another command |
 | `/hitchhiker` | Free | Redirect → `/recall` (knowledge search) |
-| `/secret` | Free | Capture a secret without exposing its value to model context |
+| `/secret` | Free | Capture a secret; while its hook runs, the model does not get the value. Claude Code keeps a copy of what you typed in its own files on this computer |
 | `/superdupersecret` | Free | Alias of `/secret` |
 | `/design` | Free | Contextual design assistant — Visual/API/Data/System modes |
 | `/onboard` | Free | First-time repository onboarding scanner |
 | `/ps` | Free | Read-only process dashboard for agents, zombies, and OS health |
+| `/board` | Free | Draw this session's coloured status board on the terminal |
+| `/fleet` | Free | See local Claude Code, Codex, and agy sessions, waiting gates, and rig load |
 | `/usage` | Free | Local usage/cost analytics from transcripts — 5h blocks, burn rate, pre-dispatch gate (costs are estimates) |
 | `/reconcile` | Free | Fold handoffs into BACKLOG.md, flag drift, archive stale runs, regenerate INDEX.md |
-| `/forge` | Pro | Multi-agent orchestrator: brainstorm → spec → plan → execute → ship |
+| `/forge` | Pro | Multi-agent orchestrator: scope → brainstorm → spec → plan → execute → integrate → ship |
 | `/dfe` | Pro | 6-pass adversarial code review |
-| `/audit` | Pro | Code quality audit — 70 checks across 10 domains |
+| `/audit` | Pro | Code quality audit — quick checks, a review panel, one domain audit, or a full audit with one merged verdict |
 | `/aisle` | Pro | AI security posture, scanning, and threat management |
 | `/outhouse` | Pro | Repository maintenance wizard |
 | `/wizard` | Pro | Repository maintenance wizard |
 | `/maintain` | Pro | Legacy redirect to `/outhouse` |
-| `/autoresearch` | Pro | Self-improving measurement loops |
+| `/autoresearch` | Pro | Read-only measurement plane — status and scans |
 | `/evolve` | Pro | Analyze usage and suggest config improvements |
 | `/export` | Pro | Export session work as brief/deck/handoff |
 | `/respawn` | Pro | Context Respawn — decision chain preservation |
@@ -141,7 +143,7 @@ AISLE reports current security posture and routes scans for supply chain integri
 |  | Free | Pro | Team |
 |--|------|-----|------|
 | **Price** | $0 | $19/mo | $39/seat/mo |
-| **Commands** | 28 free commands | + Pro machinery | Everything in Pro |
+| **Commands** | 30 free commands | + Pro machinery | Everything in Pro |
 | **DFE Review** | — | Full 6-pass adversarial | Full 6-pass adversarial |
 | **Forge Orchestration** | — | 7-phase pipeline | 7-phase pipeline |
 | **AISLE Security** | — | Posture + scans | Posture + scans |

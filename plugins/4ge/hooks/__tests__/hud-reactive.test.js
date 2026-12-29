@@ -1053,4 +1053,352 @@ describe('S440 persistent anomaly row', () => {
 
     expect(fs.existsSync(filePath)).toBe(false);
   });
+
+  // PR #566 review: a quiet session deleted the record another session wrote.
+  it('stamps the record with its session and never clears another session\'s record', () => {
+    setCompanionConfig({ anomalyRow: true });
+    const { recordAnomalyResult } = requireFresh();
+    const filePath = anomalyFilePath();
+    const loud = {
+      anomalies: [{ type: 'rate-limit-approaching', severity: 'critical', reason: '5h 88% used', metrics: {} }],
+    };
+
+    recordAnomalyResult(loud, Date.now(), 'sess-A');
+    expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).sessions['sess-A'].sessionId).toBe('sess-A');
+
+    recordAnomalyResult({ anomalies: [] }, Date.now(), 'sess-B');
+    recordAnomalyResult({ anomalies: [] });
+    expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).sessions['sess-A'].reason).toBe('5h 88% used');
+
+    recordAnomalyResult({ anomalies: [] }, Date.now(), 'sess-A');
+    expect(fs.existsSync(filePath)).toBe(false);
+  });
+
+  it('passes the hook session id through when the anomaly row records', () => {
+    setCompanionConfig({ anomalyRow: true });
+    const { _emitAnomalyIfWorthy } = requireFresh();
+
+    _emitAnomalyIfWorthy({
+      anomalies: [{ type: 'stale-dirty-work', severity: 'signal', reason: '3 dirty files', metrics: {} }],
+    }, null, { signalMessage: vi.fn() }, [], 'sess-A');
+
+    expect(JSON.parse(fs.readFileSync(anomalyFilePath(), 'utf8')).sessions['sess-A'].sessionId).toBe('sess-A');
+  });
+});
+
+// 2.11.15 fix 4: hud-last-anomaly.json held one record for the whole project, so
+// session B's write replaced session A's row. Each session now keeps its own
+// entry under `sessions`; an id-less writer keeps the top-level record.
+describe('fix 4: one anomaly entry per session', () => {
+  const loud = (type = 'rate-limit-approaching', reason = '5h 88% used') => ({
+    anomalies: [{ type, severity: 'critical', reason, metrics: {} }],
+  });
+  const quiet = { anomalies: [] };
+
+  function anomalyRowOn() {
+    const dir = path.join(tmpDir, '.4ge');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ companion: { anomalyRow: true } }));
+    const ccPath = path.join(path.resolve(__dirname, '..', '..'), 'bin', 'companion-config.cjs');
+    delete require.cache[ccPath];
+    try { require(ccPath).clearCache(); } catch { /* ok */ }
+  }
+  const filePath = () => path.join(tmpDir, '_runs', 'os', 'hud-last-anomaly.json');
+  const saved = () => (fs.existsSync(filePath()) ? JSON.parse(fs.readFileSync(filePath(), 'utf8')) : null);
+  function writeFile(obj) {
+    fs.mkdirSync(path.dirname(filePath()), { recursive: true });
+    fs.writeFileSync(filePath(), JSON.stringify(obj));
+  }
+
+  it("keeps session A's entry when session B writes", () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud('rate-limit-approaching', 'A row'), Date.now(), 'sess-A');
+    recordAnomalyResult(loud('rapid-error-cascade', 'B row'), Date.now(), 'sess-B');
+    const file = saved();
+    expect(file.sessions['sess-A']).toMatchObject({ reason: 'A row', sessionId: 'sess-A' });
+    expect(file.sessions['sess-B']).toMatchObject({ reason: 'B row', sessionId: 'sess-B' });
+  });
+
+  it("a quiet result removes only the writer's own entry", () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud(), Date.now(), 'sess-A');
+    recordAnomalyResult(loud(), Date.now(), 'sess-B');
+    recordAnomalyResult(quiet, Date.now(), 'sess-A');
+    expect(Object.keys(saved().sessions)).toEqual(['sess-B']);
+    recordAnomalyResult(quiet, Date.now(), 'sess-B');
+    expect(fs.existsSync(filePath())).toBe(false);
+  });
+
+  it('drops entries past the loader TTL on the next write', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult, ANOMALY_TTL_MS } = requireFresh();
+    const now = Date.now();
+    writeFile({
+      sessions: {
+        'sess-old': { updatedAt: new Date(now - ANOMALY_TTL_MS - 1000).toISOString(), type: 'x', severity: 'signal', reason: 'old', sessionId: 'sess-old' },
+      },
+    });
+    recordAnomalyResult(loud(), now, 'sess-A');
+    expect(Object.keys(saved().sessions)).toEqual(['sess-A']);
+  });
+
+  it('uses the same TTL as the loader', () => {
+    const { ANOMALY_TTL_MS } = requireFresh();
+    const loader = require(path.resolve(__dirname, '..', '..', 'bin', 'hud-data-loader.cjs'));
+    expect(ANOMALY_TTL_MS).toBe(loader.ANOMALY_TTL_MS);
+  });
+
+  it('writes the 2.11.14 top-level shape when the writer has no session id', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud());
+    const file = saved();
+    expect(file).toMatchObject({ type: 'rate-limit-approaching', reason: '5h 88% used' });
+    expect(file).not.toHaveProperty('sessions');
+    expect(file).not.toHaveProperty('sessionId');
+  });
+
+  it("keeps the id-less record when a session's result is quiet, and the session entry beside it", () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud('vram-low', 'id-less row'));
+    recordAnomalyResult(loud('rapid-error-cascade', 'A row'), Date.now(), 'sess-A');
+    expect(saved()).toMatchObject({ reason: 'id-less row', sessions: { 'sess-A': { reason: 'A row' } } });
+    recordAnomalyResult(quiet, Date.now(), 'sess-A');
+    expect(saved()).toMatchObject({ reason: 'id-less row' });
+    expect(saved()).not.toHaveProperty('sessions');
+  });
+
+  it("reads a 2.11.14 stamped record as that session's entry", () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    writeFile({ updatedAt: new Date().toISOString(), type: 'vram-low', severity: 'signal', reason: 'A legacy', sessionId: 'sess-A' });
+    recordAnomalyResult(loud('rapid-error-cascade', 'B row'), Date.now(), 'sess-B');
+    const file = saved();
+    expect(file).not.toHaveProperty('type');
+    expect(file.sessions['sess-A']).toMatchObject({ reason: 'A legacy' });
+    expect(file.sessions['sess-B']).toMatchObject({ reason: 'B row' });
+  });
+
+  it('never uses __proto__ as a key', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud(), Date.now(), '__proto__');
+    const text = fs.readFileSync(filePath(), 'utf8');
+    expect(text).not.toContain('"__proto__":');
+    expect(JSON.parse(text).sessions.proto).toMatchObject({ reason: '5h 88% used' });
+  });
+
+  it('keeps at most MAX_ANOMALY_SESSIONS entries, dropping the oldest', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult, MAX_ANOMALY_SESSIONS } = requireFresh();
+    const now = Date.now();
+    const sessions = {};
+    for (let i = 0; i < MAX_ANOMALY_SESSIONS; i++) {
+      sessions[`s${i}`] = { updatedAt: new Date(now - 60_000 + i).toISOString(), type: 'x', severity: 'signal', reason: `r${i}` };
+    }
+    writeFile({ sessions });
+    recordAnomalyResult(loud(), now, 'sess-new');
+    const keys = Object.keys(saved().sessions);
+    expect(keys).toHaveLength(MAX_ANOMALY_SESSIONS);
+    expect(keys).toContain('sess-new');
+    expect(keys).not.toContain('s0');
+  });
+
+  it('the loader and hud-x each read their own session entry from the written file', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    const A = '0b6e1c2a-1111-4c3d-9e8f-aaaaaaaaaaaa';
+    const B = '0b6e1c2a-2222-4c3d-9e8f-bbbbbbbbbbbb';
+    recordAnomalyResult(loud('rate-limit-approaching', 'A row'), Date.now(), A);
+    recordAnomalyResult(loud('rapid-error-cascade', 'B row'), Date.now(), B);
+    const pluginRoot = path.resolve(__dirname, '..', '..');
+    const { readFreshAnomalyState } = require(path.join(pluginRoot, 'bin', 'hud-data-loader.cjs'));
+    const { readFreshAnomaly } = require(path.join(pluginRoot, 'bin', 'hud-x', 'engine.cjs'));
+    const now = Date.now();
+    expect(readFreshAnomalyState(filePath(), now, A)).toMatchObject({ reason: 'A row' });
+    expect(readFreshAnomalyState(filePath(), now, B)).toMatchObject({ reason: 'B row' });
+    expect(readFreshAnomalyState(filePath(), now, 'sess-C')).toBeNull();
+    expect(readFreshAnomalyState(filePath(), now)).toBeNull();
+    const stateDir = path.dirname(filePath());
+    expect(readFreshAnomaly(stateDir, now, A)).toMatchObject({ reason: 'A row' });
+    expect(readFreshAnomaly(stateDir, now, B)).toMatchObject({ reason: 'B row' });
+    expect(readFreshAnomaly(stateDir, now, 'sess-C')).toBeNull();
+  });
+
+  // A UUID passes the [A-Za-z0-9-] cut unchanged, so it cannot show the three
+  // copies of the cut drifting apart; an id with other characters can.
+  it('the writer and both readers cut a non-UUID session id the same way', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud('rate-limit-approaching', 'cut row'), Date.now(), 'sess_A.1');
+    expect(Object.keys(saved().sessions)).toEqual(['sessA1']);
+    const pluginRoot = path.resolve(__dirname, '..', '..');
+    const { readFreshAnomalyState } = require(path.join(pluginRoot, 'bin', 'hud-data-loader.cjs'));
+    const { readFreshAnomaly } = require(path.join(pluginRoot, 'bin', 'hud-x', 'engine.cjs'));
+    const now = Date.now();
+    expect(readFreshAnomalyState(filePath(), now, 'sess_A.1')).toMatchObject({ reason: 'cut row' });
+    expect(readFreshAnomaly(path.dirname(filePath()), now, 'sess_A.1')).toMatchObject({ reason: 'cut row' });
+  });
+
+  // The statusline path: loadHudData must hand its opts.sessionId to the anomaly
+  // reader, or every session's own row disappears with no direct-reader test failing.
+  it('loadHudData reads the anomaly entry of opts.sessionId', () => {
+    anomalyRowOn();
+    const { recordAnomalyResult } = requireFresh();
+    recordAnomalyResult(loud('rate-limit-approaching', 'A row'), Date.now(), 'sess_A');
+    const pluginRoot = path.resolve(__dirname, '..', '..');
+    const { loadHudData } = require(path.join(pluginRoot, 'bin', 'hud-data-loader.cjs'));
+    const stateDir = path.dirname(filePath());
+    expect(loadHudData({ stateDir, cwd: tmpDir, sessionId: 'sess_A' }).anomaly).toMatchObject({ reason: 'A row' });
+    expect(loadHudData({ stateDir, cwd: tmpDir, sessionId: 'sess_B' }).anomaly).toBeNull();
+  });
+
+  it('readers fall back to the id-less record when the session has no entry', () => {
+    const now = Date.now();
+    writeFile({
+      updatedAt: new Date(now - 1000).toISOString(), type: 'vram-low', severity: 'signal', reason: 'id-less row',
+      sessions: { 'sess-A': { updatedAt: new Date(now - 1000).toISOString(), type: 'x', severity: 'critical', reason: 'A row', sessionId: 'sess-A' } },
+    });
+    const pluginRoot = path.resolve(__dirname, '..', '..');
+    const { readFreshAnomalyState } = require(path.join(pluginRoot, 'bin', 'hud-data-loader.cjs'));
+    const { readFreshAnomaly } = require(path.join(pluginRoot, 'bin', 'hud-x', 'engine.cjs'));
+    expect(readFreshAnomalyState(filePath(), now, 'sess-B')).toMatchObject({ reason: 'id-less row' });
+    expect(readFreshAnomalyState(filePath(), now)).toMatchObject({ reason: 'id-less row' });
+    expect(readFreshAnomalyState(filePath(), now, 'sess-A')).toMatchObject({ reason: 'A row' });
+    expect(readFreshAnomaly(path.dirname(filePath()), now, 'sess-B')).toMatchObject({ reason: 'id-less row' });
+  });
+
+  it('throttles an anomaly bubble per session', () => {
+    const dir = path.join(tmpDir, '.4ge');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ companion: { anomalyRow: false } }));
+    const ccPath = path.join(path.resolve(__dirname, '..', '..'), 'bin', 'companion-config.cjs');
+    delete require.cache[ccPath];
+    try { require(ccPath).clearCache(); } catch { /* ok */ }
+    const { _emitAnomalyIfWorthy, recordRender } = requireFresh();
+    const result = { anomalies: [{ type: 'stale-dirty-work', severity: 'signal', reason: '3 dirty files', metrics: {} }] };
+
+    const extraA = [];
+    _emitAnomalyIfWorthy(result, null, { signalMessage: vi.fn() }, extraA, 'sess-A');
+    expect(extraA).toEqual(['anomaly:stale-dirty-work:sess-A']);
+    recordRender(extraA);
+
+    const csA = { signalMessage: vi.fn() };
+    _emitAnomalyIfWorthy(result, null, csA, [], 'sess-A');
+    expect(csA.signalMessage).not.toHaveBeenCalled();
+
+    const csB = { signalMessage: vi.fn() };
+    _emitAnomalyIfWorthy(result, null, csB, [], 'sess-B');
+    expect(csB.signalMessage).toHaveBeenCalledWith('3 dirty files', { tier: 'signal', sessionId: 'sess-B' });
+  });
+
+  it('recordRender drops anomaly throttle keys past their window and keeps the rest', () => {
+    const { recordRender, ANOMALY_THROTTLE_MS } = requireFresh();
+    const throttlePath = path.join(tmpDir, '_runs', 'os', 'hud-last-reactive.json');
+    fs.mkdirSync(path.dirname(throttlePath), { recursive: true });
+    const now = Date.now();
+    fs.writeFileSync(throttlePath, JSON.stringify({
+      events: {
+        'anomaly:x:sess-old': now - ANOMALY_THROTTLE_MS - 1000,
+        'anomaly:x:sess-live': now - 1000,
+        commit: now - 24 * 60 * 60 * 1000,
+      },
+    }));
+    recordRender(['test-pass']);
+    const events = JSON.parse(fs.readFileSync(throttlePath, 'utf8')).events;
+    expect(events).not.toHaveProperty('anomaly:x:sess-old');
+    expect(events).toHaveProperty('anomaly:x:sess-live');
+    expect(events).toHaveProperty('commit');
+    expect(events).toHaveProperty('test-pass');
+  });
+});
+
+// S768: a bubble shows only on the statusline of the session that raised it, so
+// every message this hook posts carries the hook input's session_id.
+describe('S768 per-session bubble: messages carry the session id', () => {
+  it('signalCompanion passes input.session_id with every message it posts', () => {
+    const pluginRoot = path.resolve(__dirname, '..', '..');
+    vi.stubEnv('CLAUDE_PLUGIN_DATA', '');
+    vi.stubEnv('CLAUDE_PLUGIN_ROOT', pluginRoot);
+    const cs = require(path.join(pluginRoot, 'bin', 'companion-state.cjs'));
+    const spy = vi.spyOn(cs, 'signalMessage').mockImplementation(() => {});
+    vi.spyOn(cs, 'signalEvent').mockImplementation(() => {});
+    const { signalCompanion } = requireFresh();
+
+    signalCompanion('commit', { tool_name: 'Bash', session_id: 'sess-A', tool_input: { command: 'git commit -m "x"' } }, {});
+
+    expect(spy).toHaveBeenCalled();
+    for (const call of spy.mock.calls) expect(call[1]).toMatchObject({ sessionId: 'sess-A' });
+  });
+
+  it('_emitAnomalyIfWorthy passes the session id it is given', () => {
+    setCompanionConfig({ anomalyRow: false });
+    const { _emitAnomalyIfWorthy } = requireFresh();
+    const cs = { signalMessage: vi.fn() };
+
+    _emitAnomalyIfWorthy({
+      anomalies: [{ type: 'stale-dirty-work', severity: 'signal', reason: '3 dirty files', metrics: { dirty: 3 } }],
+    }, null, cs, [], 'sess-A');
+
+    expect(cs.signalMessage).toHaveBeenCalledWith('3 dirty files', { tier: 'signal', sessionId: 'sess-A' });
+  });
+
+  function setCompanionConfig(companion) {
+    const dir = path.join(tmpDir, '.4ge');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ companion }));
+    const ccPath = path.join(path.resolve(__dirname, '..', '..'), 'bin', 'companion-config.cjs');
+    delete require.cache[ccPath];
+    try { require(ccPath).clearCache(); } catch { /* ok */ }
+  }
+});
+
+// Operator report 2026-10-29: "3 error events in last 2 minutes" on a session that
+// had none. Every session in the project appends to one tool ring, so the anomaly
+// checks read only the hook session's own entries.
+describe('anomalies read only the hook session tool ring entries', () => {
+  function writeRing(entries) {
+    const stateDir = path.join(tmpDir, '_runs', 'os');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'tool-ring.json'), entries.map(e => JSON.stringify(e)).join('\n') + '\n');
+  }
+
+  function savedAnomaly() {
+    const p = path.join(tmpDir, '_runs', 'os', 'hud-last-anomaly.json');
+    return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
+  }
+
+  function anomalyRowOn() {
+    const dir = path.join(tmpDir, '.4ge');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ companion: { anomalyRow: true } }));
+    const ccPath = path.join(path.resolve(__dirname, '..', '..'), 'bin', 'companion-config.cjs');
+    delete require.cache[ccPath];
+    try { require(ccPath).clearCache(); } catch { /* ok */ }
+  }
+
+  const failed = (sessionId, i) => ({ tool: 'Bash', ts: Date.now() - i, command: `step ${i}`, isError: true, sessionId });
+
+  it("another session's failures raise nothing on this session", () => {
+    anomalyRowOn();
+    writeRing([failed('sess-B', 3), failed('sess-B', 2), failed('sess-B', 1)]);
+    const { signalCompanion } = requireFresh();
+
+    signalCompanion(null, { tool_name: 'Read', session_id: 'sess-A' }, {}, []);
+
+    expect(savedAnomaly()).toBeNull();
+  });
+
+  it("the session's own failures still raise the cascade", () => {
+    anomalyRowOn();
+    writeRing([failed('sess-B', 3), failed('sess-B', 2), failed('sess-B', 1)]);
+    const { signalCompanion } = requireFresh();
+
+    signalCompanion(null, { tool_name: 'Read', session_id: 'sess-B' }, {}, []);
+
+    expect(savedAnomaly().sessions['sess-B']).toMatchObject({ type: 'rapid-error-cascade', severity: 'critical' });
+  });
 });

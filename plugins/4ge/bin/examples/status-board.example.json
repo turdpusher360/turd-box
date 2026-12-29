@@ -1,0 +1,19 @@
+{
+  "title": "lead board",
+  "updated": "06:30:11Z",
+  "items": [
+    { "name": "bank-import", "state": "need", "text": "pick the CSV column map: two layouts fit the bank export" },
+    { "name": "worker-tests", "state": "run", "text": "lane 3 runs the worker suite" },
+    { "name": "usage-command", "state": "hold", "text": "starts after the weekly reset" },
+    { "name": "gate-audit", "state": "wait", "text": "Sonnet 5.5 reads the hook diff" },
+    { "name": "board-command", "state": "done", "text": "targeted tests pass; plain output checked" },
+    { "name": "hud-badge", "state": "done", "text": "merged on main" },
+    { "name": "preflight", "state": "broken", "text": "clean worktree misses jsdom; cause unknown" },
+    { "name": "signoff", "state": "next", "text": "after the lanes land" }
+  ],
+  "lines": [
+    { "name": "worker-tests", "text": "41 of 58 files done" },
+    { "name": "gate-audit", "text": "receipt asked for: served model and read-only tools" },
+    { "text": "the board redraws from the same file the side pane reads" }
+  ]
+}

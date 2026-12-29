@@ -1,6 +1,6 @@
 ---
 description: "Multi-teammate orchestrator. Use /forge <task>, /forge resume, or /forge park."
-argument-hint: "task description, 'resume', or 'park'"
+argument-hint: "<task description> | resume [<date>|<topic>] | park | sessions | history | layout <name> | layout list | why"
 paths: ["plugins/4ge/**", ".claude/**", "lib/os/**", "_runs/**", "docs/superpowers/**"]
 ---
 
@@ -19,7 +19,7 @@ Parse the arguments:
 - If "layout <name>": load a forge layout by name from `${CLAUDE_PLUGIN_ROOT}/layouts/<name>.yaml`, parse with layout-parser, validate, configure the session with that team topology
 - If "layout list": list all available layouts from `${CLAUDE_PLUGIN_ROOT}/layouts/`
 - If "why": post-mortem causal attribution — map changed files to teammates via scope assignments
-- If empty: ask for a task description
+- If empty: the skill file read at the end of this command renders its "Empty Args: Guided Forge Hub" menu; take no other action here
 - If the text is pasted material (prior-session output, a command transcript, a packet, a report): it is STILL this command's task input. The operator typed /forge deliberately, so the invocation IS the instruction and the paste is its payload — extract the operator's imperative from it (their live tail outranks any quoted prior-session text) and run that as the forge task. Only if a paste carries no operator imperative anywhere may you say so in one line and ask which part is the task. NEVER silently downgrade the invocation to non-forge handling. (This escape hatch has fired against the operator twice — it is not a judgment call.)
 - Otherwise: treat as the task description for a new forge session
 
@@ -42,13 +42,13 @@ The 6-agent panel below is the ESCALATED form: it REPLACES the baseline pair (an
 - Hook authoring or rewiring
 - Security-critical logic (AISLE scanners, credential handling, egress control)
 
-**Panel composition** (dispatched in parallel):
+**Panel composition** (producers 1-5 dispatched in parallel; the synthesizer runs after they finish):
 1. **Domain expert(s)** -- matched to the spec's domain via the agent-selection decision tree
 2. **`audit-config`** skill on `@opus-audit` -- Claude Code configuration correctness
 3. **`audit-security`** skill on `@opus-audit` -- security review
 4. **`@DFE`** -- 6-pass adversarial AI code review
 5. **Second-pass adversarial review** -- catches what structured passes miss
-6. **`@master-auditor`** synthesizer -- cross-correlates all findings into a single verdict
+6. **`@master-auditor`** synthesizer -- cross-correlates all findings into a single verdict. The lead dispatches it only after producers 1-5 have returned, and hands it their report paths: it has no Agent or task-list tools, so it cannot wait for a producer still running.
 
 **Verdict:** The synthesizer produces a GO (proceed to Phase 5) or NO-GO (fix findings first) recommendation. NO-GO findings are addressed in the plan before execution starts.
 

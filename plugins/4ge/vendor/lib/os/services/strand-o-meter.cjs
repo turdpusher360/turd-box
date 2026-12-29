@@ -8,8 +8,17 @@
  * work strands portfolio-wide (unpushed branches, dirty trees, sole-copy
  * stashes) with no liveness signal until an operator notices by intuition.
  * This module gives that class a heartbeat: per configured repo, it reports
- * branches ahead of their upstream, dirty-tree entry count + oldest-file
+ * branches ahead of their upstream, branches with no upstream (never pushed,
+ * or their upstream is gone) that hold work the default branch lacks, the
+ * newest branch names of both kinds, dirty-tree entry count + oldest-file
  * age, and stash count + oldest age.
+ *
+ * A branch pushed to its own remote branch and in sync with it (the head of
+ * an open pull request) is not a local strand, so the branch scan never
+ * counts it. The background refresh therefore also reads each GitHub repo's
+ * open pull requests (one bulk read-only `gh pr list` per repo, see
+ * fetchOpenPrs) and the boot summary names each one on an `[open-prs]` line.
+ * `--open-prs` prints a live list for /signoff.
  *
  * PERFORMANCE CONTRACT: scanning N repos with several `git` subprocess calls
  * each is too slow for the SessionStart boot budget, especially on drvfs
@@ -103,12 +112,16 @@ const REFRESH_DEBOUNCE_MS = 10 * 60 * 1000;
 // defense — it stops the hung process from EVER holding .git/index.lock in
 // the first place, independent of whether the process itself terminates.
 const MAX_RUNTIME_MS = 15 * 60 * 1000;
-// Upper bound on the number of local branches to run the per-branch `git cherry`
-// merged-residue refinement over (see countAheadBranches). Above this, the
-// refinement is skipped and the raw ahead-count is used — a pathological repo
-// with hundreds of local branches would otherwise fork one `git cherry` per
-// ahead-branch.
+// Upper bound on the number of candidate branches to run the per-branch
+// `git cherry` merged-residue refinement over (see countAheadBranches). The
+// cap counts candidates left after the one-call `--no-merged` prefilter, not
+// every local branch: it bounds the cherry forks, which is its purpose. Above
+// it, the refinement is skipped and the prefiltered raw count is used.
 const BRANCH_REFINE_CAP = 200;
+// How many branch names a scan keeps per list (newest first) and how many the
+// boot summary prints per list. The counts always carry the full totals.
+const BRANCH_NAME_KEEP = 50;
+const SUMMARY_NAMES_SHOWN = 3;
 
 /**
  * Load the list of portfolio repo roots from a JSON config file. Defaults to
@@ -194,7 +207,19 @@ function resolveDefaultBranch(repoPath) {
 /**
  * Count local branches that hold genuinely-unmerged work ahead of the portfolio.
  *
- * A branch is a CANDIDATE when its configured upstream reports it "ahead". But a
+ * Two kinds of CANDIDATE, kept apart in the result:
+ *   - ahead: its configured upstream reports it "ahead" (`count`, `names`);
+ *   - no upstream: no upstream is configured, or the configured one is gone
+ *     (`[gone]`), so no remote copy is known (`noUpstream`, `noUpstreamNames`).
+ * A branch in sync with (or only behind) an upstream that exists is not a
+ * candidate: its work has a remote copy.
+ *
+ * Before the cherry pass, one `git for-each-ref --no-merged=<default>` call drops
+ * every candidate whose tip is already an ancestor of the default branch (a
+ * true merge or fast-forward leaves nothing unique). This keeps the cherry pass
+ * small on repos with many old local branches.
+ *
+ * An ahead candidate's upstream reports it "ahead". But a
  * branch that was squash- or rebase-merged into the default branch stays "ahead
  * of upstream" forever — its original commits still exist locally even though
  * their content already landed. Counting those as stranded is a persistent false
@@ -213,42 +238,68 @@ function resolveDefaultBranch(repoPath) {
  * can. Those diverged squash-merges stay counted here. That is a conservative
  * over-count (this instrument never HIDES a strand), not a silent drop.
  *
- * Bounded + fail-open: repos with more than BRANCH_REFINE_CAP local branches skip
- * the per-branch cherry pass (raw ahead-count); any git failure counts the branch
- * (better to over-flag than to hide a strand).
+ * Bounded + fail-open: with no resolvable default branch, or more than
+ * BRANCH_REFINE_CAP candidates left after the prefilter, the cherry pass is
+ * skipped and the raw candidates count; a failed prefilter keeps every
+ * candidate; any git failure counts the branch (better to over-flag than to
+ * hide a strand).
+ *
+ * Fields are separated by NUL (`%00`) because a branch name may contain '|'.
+ * Rows come newest first (`--sort=-committerdate`), so the kept names are the
+ * newest strands.
  *
  * @param {string} repoPath
- * @returns {{ count: number|null, reason: string|null }}
+ * @returns {{ count: number|null, names: string[], noUpstream: number|null, noUpstreamNames: string[], reason: string|null }}
  */
 function countAheadBranches(repoPath) {
-  const r = runGit(['for-each-ref', '--format=%(refname:short)|%(upstream:track)', 'refs/heads'], repoPath);
-  if (!r.ok) return { count: null, reason: r.reason };
+  const r = runGit(
+    ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)%00%(upstream)%00%(upstream:track)', 'refs/heads'],
+    repoPath,
+  );
+  if (!r.ok) return { count: null, names: [], noUpstream: null, noUpstreamNames: [], reason: r.reason };
 
-  const allLines = r.stdout.split('\n').filter(Boolean);
+  /** @type {Array<{ name: string, kind: 'ahead'|'noUpstream' }>} */
   const candidates = [];
-  for (const line of allLines) {
-    const sep = line.indexOf('|');
-    const name = sep === -1 ? line : line.slice(0, sep);
-    const track = sep === -1 ? '' : line.slice(sep + 1);
+  for (const line of r.stdout.split('\n')) {
+    if (!line) continue;
+    const [name, upstream = '', track = ''] = line.split('\0');
+    if (!name) continue;
+    if (!upstream || track.includes('[gone]')) {
+      candidates.push({ name, kind: 'noUpstream' });
+      continue;
+    }
     const m = track.match(/ahead (\d+)/);
-    if (m && parseInt(m[1], 10) > 0) candidates.push(name);
+    if (m && parseInt(m[1], 10) > 0) candidates.push({ name, kind: 'ahead' });
   }
-  if (candidates.length === 0) return { count: 0, reason: null };
 
-  // Skip the per-branch git-cherry refinement on pathological branch counts.
-  const def = allLines.length <= BRANCH_REFINE_CAP ? resolveDefaultBranch(repoPath) : null;
-  if (!def) return { count: candidates.length, reason: null };
-
-  let stranded = 0;
-  for (const name of candidates) {
-    const c = runGit(['cherry', def, name], repoPath);
-    if (!c.ok) { stranded += 1; continue; } // fail-open: can't prove merged -> count it
-    const cLines = c.stdout.split('\n').filter(Boolean);
-    // Any '+' line is a commit not patch-present in the default branch -> a real
-    // strand. All-'-' (or empty) means every ahead-commit already landed -> residue.
-    if (cLines.some((l) => l.startsWith('+'))) stranded += 1;
+  let kept = candidates;
+  const def = candidates.length > 0 ? resolveDefaultBranch(repoPath) : null;
+  if (def) {
+    const nm = runGit(['for-each-ref', `--no-merged=${def}`, '--format=%(refname:short)', 'refs/heads'], repoPath);
+    if (nm.ok) {
+      const unmerged = new Set(nm.stdout.split('\n').filter(Boolean));
+      kept = kept.filter((c) => unmerged.has(c.name));
+    }
+    if (kept.length <= BRANCH_REFINE_CAP) {
+      kept = kept.filter((c) => {
+        const ch = runGit(['cherry', def, c.name], repoPath);
+        if (!ch.ok) return true; // fail-open: can't prove merged -> count it
+        // Any '+' line is a commit not patch-present in the default branch -> a real
+        // strand. All-'-' (or empty) means every ahead-commit already landed -> residue.
+        return ch.stdout.split('\n').some((l) => l.startsWith('+'));
+      });
+    }
   }
-  return { count: stranded, reason: null };
+
+  const ahead = kept.filter((c) => c.kind === 'ahead').map((c) => c.name);
+  const noUp = kept.filter((c) => c.kind === 'noUpstream').map((c) => c.name);
+  return {
+    count: ahead.length,
+    names: ahead.slice(0, BRANCH_NAME_KEEP),
+    noUpstream: noUp.length,
+    noUpstreamNames: noUp.slice(0, BRANCH_NAME_KEEP),
+    reason: null,
+  };
 }
 
 /**
@@ -353,6 +404,9 @@ function scanRepo(repoPath) {
     path: repoPath,
     ok: true,
     branchesAhead: ahead.count,
+    branchesAheadNames: ahead.names,
+    branchesNoUpstream: ahead.noUpstream,
+    branchesNoUpstreamNames: ahead.noUpstreamNames,
     dirtyCount: dirty.count,
     dirtyOldestAgeDays: dirty.oldestAgeDays,
     stashCount: stash.count,
@@ -382,6 +436,184 @@ function scanPortfolio(repoPaths, opts) {
   const paths = Array.isArray(repoPaths) ? repoPaths : loadPortfolioConfig(options.configPath);
   const results = paths.map(scanRepo);
   return { scannedAt: new Date().toISOString(), results };
+}
+
+// ---------------------------------------------------------------------------
+// Open pull requests. Read only by the detached refresh child and by the
+// `--open-prs` CLI, never on the boot hot path. Fail-open: a repo whose read
+// fails is recorded as unread, never dropped.
+// ---------------------------------------------------------------------------
+const GH_TIMEOUT_MS = 90 * 1000;
+const OPEN_PR_BUDGET_MS = 6 * 60 * 1000;
+const OPEN_PR_LIMIT = 100;
+const PR_TEXT_MAX = 80;
+const PR_JSON_FIELDS = 'number,title,headRefName,isDraft,author,updatedAt';
+
+/**
+ * "owner/name" from a GitHub remote URL (https, ssh or scp form), else null.
+ *
+ * @param {unknown} url
+ * @returns {string|null}
+ */
+function parseGitHubSlug(url) {
+  if (typeof url !== 'string') return null;
+  const m = url.trim().match(/github\.com[:/]([^/\s:]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** Third-party text (titles, branch names): no control characters, bounded. */
+function cleanText(value) {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, PR_TEXT_MAX) : '';
+}
+
+/**
+ * One bounded, non-interactive, read-only gh call.
+ *
+ * @param {string[]} args
+ * @returns {{ ok: boolean, stdout: string, reason: string|null }}
+ */
+function runGhDefault(args) {
+  try {
+    const r = spawnSync('gh', args, {
+      encoding: 'utf8',
+      timeout: GH_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' },
+    });
+    if (r.error) {
+      const code = /** @type {NodeJS.ErrnoException} */ (r.error).code;
+      return { ok: false, stdout: '', reason: code === 'ETIMEDOUT' ? 'gh timed out' : `gh did not run (${code || 'error'})` };
+    }
+    if (r.status !== 0) return { ok: false, stdout: '', reason: `gh exit ${r.status === null ? 'signal' : r.status}` };
+    return { ok: true, stdout: r.stdout || '', reason: null };
+  } catch {
+    return { ok: false, stdout: '', reason: 'gh did not run' };
+  }
+}
+
+/**
+ * Read the open pull requests of every GitHub repo behind `repoPaths` (by the
+ * `origin` remote), one bulk `gh pr list` per distinct repo. Non-GitHub and
+ * remote-less repos are skipped.
+ *
+ * Bounded: each gh call is killed after GH_TIMEOUT_MS, and once `budgetMs`
+ * has passed the remaining repos are recorded as not read, so the refresh
+ * child finishes well inside MAX_RUNTIME_MS.
+ *
+ * @param {string[]} repoPaths
+ * @param {{ runGh?: (args: string[]) => { ok: boolean, stdout: string, reason: string|null }, originUrl?: (repoPath: string) => string|null, budgetMs?: number, now?: () => number }} [opts]
+ * @returns {{ fetchedAt: string, repos: object[] }}
+ */
+function fetchOpenPrs(repoPaths, opts) {
+  const options = opts || {};
+  const runGh = options.runGh || runGhDefault;
+  const now = options.now || Date.now;
+  const budgetMs = typeof options.budgetMs === 'number' && Number.isFinite(options.budgetMs) ? options.budgetMs : OPEN_PR_BUDGET_MS;
+  const started = now();
+  const originUrl = options.originUrl || ((p) => {
+    const r = runGit(['remote', 'get-url', 'origin'], p);
+    return r.ok ? r.stdout.trim() : null;
+  });
+  const seen = new Set();
+  /** @type {object[]} */
+  const repos = [];
+  for (const repoPath of Array.isArray(repoPaths) ? repoPaths : []) {
+    let slug = null;
+    try { slug = parseGitHubSlug(originUrl(repoPath)); } catch { slug = null; }
+    if (!slug || seen.has(slug.toLowerCase())) continue;
+    seen.add(slug.toLowerCase());
+    const repo = slug.split('/')[1];
+    if (now() - started > budgetMs) { repos.push({ repo, slug, ok: false, note: 'not read (time budget spent)' }); continue; }
+    const r = runGh(['pr', 'list', '--repo', slug, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', PR_JSON_FIELDS]);
+    if (!r.ok) { repos.push({ repo, slug, ok: false, note: r.reason || 'gh failed' }); continue; }
+    let list = null;
+    try { list = JSON.parse(r.stdout); } catch { list = null; }
+    if (!Array.isArray(list)) { repos.push({ repo, slug, ok: false, note: 'unreadable gh output' }); continue; }
+    const prs = list
+      .filter((p) => p && Number.isInteger(p.number))
+      .map((p) => {
+        const login = p.author && typeof p.author.login === 'string' ? p.author.login : '';
+        return {
+          number: p.number,
+          title: cleanText(p.title),
+          head: cleanText(p.headRefName),
+          draft: p.isDraft === true,
+          author: cleanText(login),
+          bot: (p.author && p.author.is_bot === true) || /^app\/|\[bot\]$/.test(login),
+          updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : null,
+        };
+      })
+      .sort((a, b) => a.number - b.number);
+    repos.push({ repo, slug, ok: true, truncated: list.length >= OPEN_PR_LIMIT, prs });
+  }
+  return { fetchedAt: new Date().toISOString(), repos };
+}
+
+/**
+ * The `[open-prs]` boot line body, or null when no read is stored (a cache
+ * written before open pull requests were read, or no GitHub repo). Prints
+ * repo names and numbers only, never titles: titles are third-party text.
+ *
+ * @param {unknown} openPrs
+ * @returns {string|null}
+ */
+function summarizeOpenPrs(openPrs) {
+  const read = /** @type {{ fetchedAt?: string, repos?: any[] }|null} */ (openPrs && typeof openPrs === 'object' ? openPrs : null);
+  if (!read || !Array.isArray(read.repos) || read.repos.length === 0) return null;
+  const fetchedMs = Date.parse(String(read.fetchedAt));
+  const ageLabel = describeAge(Number.isFinite(fetchedMs) ? Date.now() - fetchedMs : 0);
+  const num = (p) => `#${p.number}${p.draft ? '(draft)' : ''}`;
+  let total = 0;
+  let readOk = 0;
+  const parts = [];
+  for (const r of read.repos) {
+    if (!r) continue;
+    if (r.ok === false) { parts.push(`${r.repo}: unread (${r.note || 'gh failed'})`); continue; }
+    readOk += 1;
+    const prs = Array.isArray(r.prs) ? r.prs : [];
+    if (prs.length === 0) continue;
+    total += prs.length;
+    // Every pull request a person opened is named; bot ones (Dependabot) are
+    // counted, or they flood the line (107 of 158 on the first live read).
+    // The /signoff list names every one.
+    const people = prs.filter((p) => !p.bot).map(num);
+    const botCount = prs.filter((p) => p.bot).length;
+    const bits = [];
+    if (people.length) bits.push(people.join(' '));
+    if (botCount) bits.push(`+${botCount} bot`);
+    parts.push(`${r.repo}: ${bits.join(', ')}${r.truncated ? ` (first ${OPEN_PR_LIMIT} only)` : ''}`);
+  }
+  const head = `${total} open across ${readOk} repo${readOk === 1 ? '' : 's'} read (read ${ageLabel} ago)`;
+  return parts.length ? `${head} — ${parts.join('; ')}` : head;
+}
+
+/**
+ * The `--open-prs` list for /signoff: one line per pull request, with its
+ * branch, author and title (third-party text, cleaned and bounded).
+ *
+ * @param {{ fetchedAt?: string, repos?: any[] }} read
+ * @returns {string}
+ */
+function formatOpenPrsList(read) {
+  const repos = read && Array.isArray(read.repos) ? read.repos : [];
+  const lines = [`Open pull requests (read live ${read && read.fetchedAt ? read.fetchedAt : 'now'}):`];
+  let total = 0;
+  for (const r of repos) {
+    if (!r) continue;
+    if (r.ok === false) { lines.push(`- ${r.repo}: unread (${r.note || 'gh failed'})`); continue; }
+    for (const p of Array.isArray(r.prs) ? r.prs : []) {
+      total += 1;
+      const tags = [p.draft ? 'draft' : '', p.bot ? 'bot' : ''].filter(Boolean).join(', ');
+      const updated = p.updatedAt ? `, updated ${String(p.updatedAt).slice(0, 10)}` : '';
+      lines.push(`- ${r.repo} #${p.number} \`${p.head}\`${tags ? ` (${tags})` : ''} by ${p.author || 'unknown'}${updated}: ${p.title}`);
+    }
+    if (r.truncated) lines.push(`- ${r.repo}: first ${OPEN_PR_LIMIT} only; more are open`);
+  }
+  if (repos.length === 0) lines.push('- no GitHub repo in the portfolio list');
+  else if (total === 0) lines.push('- none open in the repos read');
+  return lines.join('\n') + '\n';
 }
 
 function cachePath(stateDir) {
@@ -420,6 +652,22 @@ function isCacheStale(cached, opts) {
   return (Date.now() - scannedMs) > thresholdHours * 3600000;
 }
 
+/**
+ * " (a, b, c +N more)" for a branch count, from the newest names a scan kept.
+ * Empty when the scan kept no names (a cache written before names were kept).
+ *
+ * @param {unknown} names
+ * @param {number} total
+ * @returns {string}
+ */
+function describeNames(names, total) {
+  if (!Array.isArray(names)) return '';
+  const shown = names.filter((n) => typeof n === 'string' && n).slice(0, SUMMARY_NAMES_SHOWN);
+  if (shown.length === 0) return '';
+  const more = total - shown.length;
+  return ` (${shown.join(', ')}${more > 0 ? ` +${more} more` : ''})`;
+}
+
 function describeAge(ms) {
   const mins = Math.max(0, Math.floor(ms / 60000));
   if (mins < 60) return `${mins}m`;
@@ -432,7 +680,7 @@ function describeAge(ms) {
  * Build the one-line (or few-clause) boot-brief summary from a cached scan.
  * Never throws; degrades to an explanatory string when the cache is empty.
  *
- * @param {{scannedAt?:string, results?:object[]}|null} cached
+ * @param {{scannedAt?:string, results?:object[], openPrs?:unknown}|null} cached
  * @returns {string}
  */
 function summarizeStrandStatus(cached) {
@@ -450,7 +698,12 @@ function summarizeStrandStatus(cached) {
     if (r.ok === false) { skipped += 1; continue; }
     scannedOk += 1;
     const bits = [];
-    if (r.branchesAhead > 0) bits.push(`${r.branchesAhead} branch${r.branchesAhead === 1 ? '' : 'es'} ahead`);
+    if (r.branchesAhead > 0) {
+      bits.push(`${r.branchesAhead} branch${r.branchesAhead === 1 ? '' : 'es'} ahead${describeNames(r.branchesAheadNames, r.branchesAhead)}`);
+    }
+    if (r.branchesNoUpstream > 0) {
+      bits.push(`${r.branchesNoUpstream} with no upstream${describeNames(r.branchesNoUpstreamNames, r.branchesNoUpstream)}`);
+    }
     if (r.dirtyCount > 0) {
       const age = r.dirtyOldestAgeDays !== null && r.dirtyOldestAgeDays !== undefined ? ` (oldest ${r.dirtyOldestAgeDays}d)` : '';
       bits.push(`dirty ${r.dirtyCount}${age}`);
@@ -463,10 +716,14 @@ function summarizeStrandStatus(cached) {
   }
 
   const skippedNote = skipped > 0 ? `, ${skipped} skipped` : '';
-  if (flagged.length === 0) {
-    return `all ${scannedOk} repos clean (scanned ${ageLabel} ago${skippedNote})`;
-  }
-  return `${flagged.length}/${scannedOk} repos flagged (scanned ${ageLabel} ago${skippedNote}) — ${flagged.join('; ')}`;
+  const strandLine = flagged.length === 0
+    ? `all ${scannedOk} repos clean (scanned ${ageLabel} ago${skippedNote})`
+    : `${flagged.length}/${scannedOk} repos flagged (scanned ${ageLabel} ago${skippedNote}) — ${flagged.join('; ')}`;
+  // The boot producer prints this text under its strand-o-meter tag; the open
+  // pull requests ride as their own tagged second line, so the boot hook
+  // needs no change to show them.
+  const prLine = summarizeOpenPrs(cached.openPrs);
+  return prLine ? `${strandLine}\n[open-prs] ${prLine}` : strandLine;
 }
 
 /**
@@ -543,7 +800,13 @@ function writeJsonAtomic(filePath, data) {
 // ---------------------------------------------------------------------------
 if (require.main === module) {
   const args = process.argv.slice(2);
-  if (args.includes('--refresh')) {
+  if (args.includes('--open-prs')) {
+    // Live read for /signoff: read-only, bounded per gh call, never writes.
+    const configIdx = args.indexOf('--config-path');
+    const configPath = configIdx !== -1 ? args[configIdx + 1] : defaultConfigPath();
+    const read = fetchOpenPrs(loadPortfolioConfig(configPath));
+    process.stdout.write(args.includes('--json') ? JSON.stringify(read, null, 2) + '\n' : formatOpenPrsList(read));
+  } else if (args.includes('--refresh')) {
     const stateDirIdx = args.indexOf('--state-dir');
     const configIdx = args.indexOf('--config-path');
     const stateDir = stateDirIdx !== -1 ? args[stateDirIdx + 1] : path.join(process.cwd(), '_runs', 'os');
@@ -572,7 +835,14 @@ if (require.main === module) {
 
     try {
       const repoPaths = loadPortfolioConfig(configPath);
+      const prior = loadCachedStatus(cachePath(stateDir));
+      /** @type {any} */
       const status = scanPortfolio(repoPaths);
+      // Write the git scan first, carrying the last pull-request read forward,
+      // so a slow or stalled GitHub read never costs the scan.
+      if (prior && /** @type {any} */ (prior).openPrs) status.openPrs = /** @type {any} */ (prior).openPrs;
+      writeJsonAtomic(cachePath(stateDir), status);
+      status.openPrs = fetchOpenPrs(repoPaths);
       writeJsonAtomic(cachePath(stateDir), status);
     } catch {
       // Best-effort refresh — a failed background scan simply leaves the
@@ -594,4 +864,8 @@ module.exports = {
   isCacheStale,
   summarizeStrandStatus,
   kickBackgroundRefresh,
+  parseGitHubSlug,
+  fetchOpenPrs,
+  summarizeOpenPrs,
+  formatOpenPrsList,
 };

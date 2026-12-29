@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,30 @@ function requireFresh() {
 }
 
 const { stripAnsi } = _require(path.resolve(__dirname, '../hud-palette.cjs'));
+
+// Isolate the companion state for every test in this file (BL-963). companion-state.cjs
+// reads COMPANION_STATE_PATH once at module load, and .claude/settings.json points it at
+// primary's live _runs/os/.companion-state.json, which running sessions and other test
+// files rewrite. Two back-to-back renders could then read different states and disagree.
+// requireFresh() reloads companion-state inside each test, after these hooks set the path;
+// beforeEach clears the file so no test inherits state persisted by an earlier one.
+let companionStateDir;
+let companionStatePath;
+let previousCompanionStatePath;
+beforeAll(() => {
+  companionStateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-modes-state-'));
+  companionStatePath = path.join(companionStateDir, '.companion-state.json');
+  previousCompanionStatePath = process.env.COMPANION_STATE_PATH;
+  process.env.COMPANION_STATE_PATH = companionStatePath;
+});
+beforeEach(() => {
+  fs.rmSync(companionStatePath, { force: true });
+});
+afterAll(() => {
+  if (previousCompanionStatePath === undefined) delete process.env.COMPANION_STATE_PATH;
+  else process.env.COMPANION_STATE_PATH = previousCompanionStatePath;
+  fs.rmSync(companionStateDir, { recursive: true, force: true });
+});
 
 describe('renderByMode routing', () => {
   it('routes "strip" to renderStrip', () => {
@@ -89,41 +113,23 @@ describe('renderByMode routing', () => {
 
 describe('renderCompact output structure', () => {
   it('renders legacy focused compact state instead of falling back to neutral', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-compact-state-'));
-    const previousStatePath = process.env.COMPANION_STATE_PATH;
-    process.env.COMPANION_STATE_PATH = path.join(stateDir, '.companion-state.json');
-    try {
-      const mod = requireFresh();
-      const state = JSON.parse(fs.readFileSync(MOCK_HEALTHY, 'utf8'));
-      state.forge = { active: true, phase: 'execute' };
-      const output = mod.renderCompact(state);
-      const plain = stripAnsi(output);
-      expect(plain).toContain('[━ ━]');
-      expect(plain).not.toContain('[▅ ▅]');
-    } finally {
-      if (previousStatePath === undefined) delete process.env.COMPANION_STATE_PATH;
-      else process.env.COMPANION_STATE_PATH = previousStatePath;
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
+    const mod = requireFresh();
+    const state = JSON.parse(fs.readFileSync(MOCK_HEALTHY, 'utf8'));
+    state.forge = { active: true, phase: 'execute' };
+    const output = mod.renderCompact(state);
+    const plain = stripAnsi(output);
+    expect(plain).toContain('[━ ━]');
+    expect(plain).not.toContain('[▅ ▅]');
   });
 
   it('renders legacy winking compact state instead of falling back to neutral', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-compact-state-'));
-    const previousStatePath = process.env.COMPANION_STATE_PATH;
-    process.env.COMPANION_STATE_PATH = path.join(stateDir, '.companion-state.json');
-    try {
-      const mod = requireFresh();
-      const state = JSON.parse(fs.readFileSync(MOCK_HEALTHY, 'utf8'));
-      state.context = { trigger: 'command', event: 'export', zone: null };
-      const output = mod.renderCompact(state);
-      const plain = stripAnsi(output);
-      expect(plain).toContain('[▅ ─]');
-      expect(plain).not.toContain('[▅ ▅]');
-    } finally {
-      if (previousStatePath === undefined) delete process.env.COMPANION_STATE_PATH;
-      else process.env.COMPANION_STATE_PATH = previousStatePath;
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
+    const mod = requireFresh();
+    const state = JSON.parse(fs.readFileSync(MOCK_HEALTHY, 'utf8'));
+    state.context = { trigger: 'command', event: 'export', zone: null };
+    const output = mod.renderCompact(state);
+    const plain = stripAnsi(output);
+    expect(plain).toContain('[▅ ─]');
+    expect(plain).not.toContain('[▅ ▅]');
   });
 
   it('returns 1 line when no event', () => {

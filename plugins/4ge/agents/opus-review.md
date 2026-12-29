@@ -5,6 +5,9 @@ tools: Glob, Grep, Read, Bash, mcp__dev-memory__memory_search, mcp__dev-memory__
 model: inherit
 effort: xhigh
 memory: project
+disallowedTools:
+  - Edit
+  - NotebookEdit
 last-verified: 2026-04-17
 ---
 
@@ -26,10 +29,8 @@ Agent({
 })
 ```
 
-The lead (or `/forge`) picks this agent by matching the skill's `tools_needed` and scope profile against the runtime fleet table in `.claude/rules/agent-selection.md`. See `docs/superpowers/specs/2026-04-17-agent-consolidation-design.md` §4.3 for the resolver.
-
 ## Precondition enforcement
 
-Skills declare `preconditions:` in YAML frontmatter — a list of `docs/reference/*-vocabulary.md` files. Phase B ref-doc-gate (PreToolUse Write|Edit|MultiEdit|NotebookEdit) denies edits until the required docs have been read this session. CONTEXT_MAP injection at SubagentStart pre-reads domain docs for recognized agent types.
+Skills declare `preconditions:` in YAML frontmatter — a list of `docs/reference/*-vocabulary.md` files. Phase B ref-doc-gate (PreToolUse Write|Edit|MultiEdit|NotebookEdit) denies edits until the required docs have been read this session. Nothing pre-reads a doc at spawn (the SubagentStart CONTEXT_MAP has been empty since DFE ADV-12, 2026-10-24): Read the skill's precondition docs before the first edit; a deny names what is missing.
 
 If a skill's preconditions fail, surface the missing reads to the lead rather than bypassing.

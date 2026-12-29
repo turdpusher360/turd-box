@@ -3,8 +3,9 @@
 /**
  * token-store.cjs — AISLE authorization-broker token lifecycle.
  *
- * The broker is the second "person" in a two-person rule: a requester can never
- * self-approve a gated action. A token binds an authorization to {action_class,
+ * The broker is the second "person" in a two-person rule: a requester cannot
+ * approve a gated action without the operator's signature (the same-user
+ * residual is stated in operator-signature.cjs). A token binds an authorization to {action_class,
  * targets, artifact-hashes-from-disk, expiry} rather than to an identity, and is
  * single-use. The raw nonce (the secret pre-image) is carried by the operator in
  * the paste-token and NEVER persisted — the store holds only sha256(nonce).
@@ -13,8 +14,14 @@
  * a directly-consumable paste-token, but in the real escalation flow the nonce is
  * born inside the operator's CLI (`show`), not the requester's process. The
  * capability `request` action calls createRequest() (no nonce); the operator's
- * CLI calls mint() to approve-and-render. Every required test drives mint() ->
- * consume() directly, which this module supports as the primitive.
+ * CLI calls mint() to approve-and-render.
+ *
+ * mint() alone does not approve anything (BL-147): the requester runs as the
+ * same OS user and can call it, or write a record into the store directly. A
+ * record is consumable only once it also carries the operator's signature
+ * (attachOperatorSignature, verified again by consume against the pinned,
+ * committed signers file; see operator-signature.cjs for what that does and
+ * does not stop).
  *
  * POSTURE: consume/verify FAIL CLOSED everywhere (the opposite of the P1 ingress
  * policy's fail-open) — this is enforcement of privileged actions. Any doubt =
@@ -30,6 +37,7 @@ const path = require('path');
 
 const bindings = require('./bindings.cjs');
 const audit = require('./audit.cjs');
+const operatorSignature = require('./operator-signature.cjs');
 
 const DEFAULT_TTL_MS = 45 * 60 * 1000; // 45 minutes (brief O4)
 const NONCE_BYTES = 16; // -> 32 hex chars
@@ -231,7 +239,46 @@ function mint(req, opts = {}) {
   });
 
   // paste_token: in-memory return only. Never persisted, never logged.
-  return { token_id: tokenId, paste_token: pasteToken };
+  // record: what was written (it holds sha256(nonce), never the nonce), so the
+  // operator CLI signs exactly this record rather than a fresh read of a store
+  // the requester can write.
+  return { token_id: tokenId, paste_token: pasteToken, record: { ...record } };
+}
+
+// ---------------------------------------------------------------------------
+// attachOperatorSignature — the operator CLI records its approval (BL-147)
+// ---------------------------------------------------------------------------
+
+/**
+ * Store the operator's signature on a minted record. Writes only when the
+ * signature verifies for `signedRecord` and the record on disk still matches
+ * it field for field; otherwise nothing is written. consume verifies again
+ * from the stored record: a rewrite of a signed field invalidates it. status
+ * is not signed, so a terminal record copied back to pending still verifies;
+ * consume's terminal-marker check (step 3a) refuses it instead.
+ *
+ * @param {string} tokenId
+ * @param {object} signedRecord - the record the operator signed (mint's return)
+ * @param {string} signature - armored SSH signature, namespace aisle-broker
+ * @param {object} [opts] - {stateDir, operatorSigners}
+ * @returns {{ok: true} | {ok: false, reason: string}}
+ */
+function attachOperatorSignature(tokenId, signedRecord, signature, opts = {}) {
+  const d = dirs(opts);
+  const current = readRecord(d.pending, tokenId);
+  if (!current || current.status !== 'approved') return { ok: false, reason: 'not-approved' };
+  if (operatorSignature.approvalStatement(current) !== operatorSignature.approvalStatement(signedRecord)) {
+    return { ok: false, reason: 'record-changed' };
+  }
+  const check = operatorSignature.verifyApproval(
+    { ...signedRecord, operator_signature: signature },
+    opts.operatorSigners
+  );
+  if (!check.ok) return check;
+  // No separate audit event: the CLI writes 'displayed' only after this
+  // succeeds, and the stored record carries the signature itself.
+  writeJsonAtomic(path.join(d.pending, `${tokenId}.json`), { ...current, operator_signature: signature });
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -245,7 +292,8 @@ function mint(req, opts = {}) {
  * Verification order:
  *   1. token format
  *   2. locate approved record by nonce pre-image (sha256(nonce) match)
- *   3. status must be approved
+ *   3. status must be approved, and the record must carry a valid operator
+ *      signature against the pinned signers (BL-147)
  *   4. TTL not expired
  *   5. disk-recompute the digest from the CONSUME-TIME claim + current disk, then
  *      gate on BOTH the operator-carried fragment (tamper-proof anchor, closes
@@ -254,7 +302,9 @@ function mint(req, opts = {}) {
  *
  * @param {string} pasteToken - "<nonce-hex>.<digest-prefix>"
  * @param {{action_class, targets, artifact_paths}} req - the action being executed
- * @param {object} [opts] - {stateDir, baseDir, now}
+ * @param {object} [opts] - {stateDir, baseDir, now, operatorSigners}
+ *   operatorSigners ({signersFile, requireCommitted}) is for tests only; live
+ *   callers omit it and get the pinned, committed signers file.
  * @returns {{ok: true, token_id, action_class, targets, artifacts, bindings_digest} | {ok: false, reason}}
  */
 function consume(pasteToken, req, opts = {}) {
@@ -288,6 +338,26 @@ function consume(pasteToken, req, opts = {}) {
 
   // 3. Must be an approved (minted) record.
   if (record.status !== 'approved') return deny('not-approved', tokenId);
+
+  // 3a. A token id that is already terminal (consumed, revoked and expired all
+  //     move to consumed/) is never accepted again, even when its signed
+  //     record is copied back to pending (BL-147 O-P2-2). Residual: a same-user
+  //     writer that also deletes this marker can still replay within the signed
+  //     TTL; only a separate OS user owning the store closes that.
+  let terminalMarker = true; // any error but ENOENT counts as a marker (fail closed)
+  try {
+    fs.lstatSync(path.join(dirs(opts).consumed, `${tokenId}.json`)); // lstat: a dangling symlink still counts
+  } catch (error) {
+    if (error && error.code === 'ENOENT') terminalMarker = false;
+  }
+  if (terminalMarker) return deny('already-consumed', tokenId);
+
+  // 3b. The operator factor (BL-147). The requester can write this store and
+  //     call mint() itself, so "approved" counts only with a valid operator
+  //     signature over the record (operator-signature.cjs). Checked before
+  //     anything moves, so an unsigned or forged record changes nothing.
+  const approval = operatorSignature.verifyApproval(record, opts.operatorSigners);
+  if (!approval.ok) return deny(approval.reason, tokenId);
 
   // 4. TTL — burn on expiry.
   const t = nowMs(opts);
@@ -576,7 +646,11 @@ function scanReclaimableDir(dirPath, kind, nowMs, maxAgeMs) {
     }
     if (kind === 'consumed') {
       const ref = gcReferenceTime(parsed, fp);
-      if (ref !== null && ref + maxAgeMs < nowMs) {
+      // A consumed/ record is the terminal marker that blocks replay of its
+      // signed record (BL-147 O-P2-2): never reclaim it before that record's
+      // signed TTL ends, whatever --max-age-days says (r3 review P3).
+      const ttlOver = !Number.isFinite(parsed.expires_at) || nowMs > parsed.expires_at;
+      if (ref !== null && ref + maxAgeMs < nowMs && ttlOver) {
         reclaimable.push({ dir: kind, file, fp, token_id: parsed.token_id, status: parsed.status || null, reason: 'consumed-dir', ref_time: ref });
       }
     } else {
@@ -678,6 +752,7 @@ module.exports = {
   PASTE_TOKEN_RE,
   createRequest,
   mint,
+  attachOperatorSignature,
   consume,
   revoke,
   expire,

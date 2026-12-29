@@ -8,13 +8,17 @@
  * truthy non-booleans, except the tmux teammate reader exemption described
  * below. An in-process reader exemption requires both a
  * non-empty string `agent_id` and an exact, non-empty `agent_type` from the
- * validated reader list. Missing, invalid, and other newly fail-closed states
- * remain observable-but-allowed until INGRESS_ENFORCE_NEW flips after the O-57
- * proof. For lead-shaped calls, truthy non-boolean `enabled` values deny in
- * both positions because base treated them as armed, and oversized policy
- * input denies in both positions because base decisions cannot safely be
- * reconstructed. An identified non-reader subagent under such a policy is a
- * newly fail-closed class and soaks while INGRESS_ENFORCE_NEW is false.
+ * validated reader list.
+ *
+ * Two switches cover the newer fail-closed classes. INGRESS_ENFORCE_NEW is on
+ * (operator pick 2026-12-23): a missing, corrupt or oversize policy file denies
+ * every matched call but the in-process reader's, and the hook's own failures
+ * deny through its mirror. INGRESS_ENFORCE_NON_READER is off until the O-57
+ * proof: an identified non-reader subagent under a policy that could be read
+ * stays observable-but-allowed. For lead-shaped calls, truthy non-boolean
+ * `enabled` values deny in both positions because base treated them as armed,
+ * and oversized policy input denies in both positions because base decisions
+ * cannot safely be reconstructed.
  *
  * Tmux teammate readers (lead-upstream ruling 2026-10-05, og item aisle-teammate):
  * an Agent-tool teammate spawned as its own (tmux) process sends `agent_type`
@@ -25,8 +29,36 @@
  * shell intermediates only (exe basename sh, dash or bash; at most 4 parent
  * hops), the first non-shell ancestor's executable matches the claude
  * versions pattern, and its argv holds only whitelisted teammate flags (any
- * order, two-token form, each at most once) with `--agent-type` equal to the
- * stdin `agent_type` and non-empty `--agent-id` and `--parent-session-id`.
+ * order, two-token form, each at most once but `--plugin-dir`) with
+ * `--agent-type` equal to the stdin `agent_type` and non-empty `--agent-id`
+ * and `--parent-session-id`.
+ * The 2.1.332 teammate argv adds two listed value flags, each optional.
+ * `--settings` passes only when its text is at most 4 KiB, starts with "{",
+ * and is the canonical compact JSON of a non-empty plain object (JSON.stringify
+ * of the parse gives back the same text, which rules out whitespace, duplicate
+ * keys and escaped key spellings). Its keys are a subset of advisorModel, env
+ * and statusLine, each pinned to what scripts/launch/go-claude.sh emits:
+ * advisorModel is "", env holds DISABLE_AUTO_COMPACT alone with a string
+ * value, and statusLine is exactly type "command", the tracked statusline
+ * command and a numeric refreshInterval. Anything else, a path form included,
+ * fails as settings-shape. The check grades the argv text only: whatever a
+ * settings env sets is already in the hook's own environment before check()
+ * runs, so an effect carried by env acts before this check and is neither
+ * seen nor stopped by it. `--lead-verify-key` must hold a non-blank value; the
+ * value is never compared, logged or returned. The 2.1.341 teammate argv of
+ * an og or lead adds `--plugin-dir`, once per go-claude mod folder that lead
+ * loaded (scripts/launch/go-claude-mods.sh); it is the one repeatable flag and
+ * it is optional. It passes only with at most one value per listed mod folder
+ * (forge-mods-act, status-board, forge-x), no value twice, and each value
+ * exactly the path, as the launchers emit it: the string <repo root>/<folder>,
+ * with no other spelling (no link, `..`, doubled or trailing slash). Only then
+ * is each value resolved, and its realpath must equal the value itself.
+ * Anything else fails: a joined `--plugin-dir=` form as flag-equals-form, a
+ * bare trailing flag as flag-value-missing, a value starting `--` as
+ * flag-value-is-flag, and every other value as plugin-dir-shape. The repo root
+ * is the checkout this module sits in, so a teammate of a lead launched from
+ * another checkout, or a mod folder that is itself a link, fails closed.
+ * `--tools` and every other flag stay unlisted.
  * On any failure the existing deny stands under rule
  * reader-teammate-unverified in both switch positions; it is never a soaking
  * class. Every other input takes exactly the path above.
@@ -60,15 +92,21 @@
  *
  * Purity: check() reads policy state and, on exactly the tmux teammate branch,
  * a few small /proc entries (stat and exe of at most 4 ancestors, then one
- * cmdline) through an injectable reader. It never reads stdin, exits, creates
- * a directory, or writes an audit line. appendAudit() is the sole write path.
+ * cmdline) and, only once every other argv check has passed and every
+ * `--plugin-dir` value is exactly one of the 3 mod paths, the realpath of
+ * those at most 3 paths, all through an injectable reader. It never
+ * reads stdin, exits, creates a directory, or writes an audit line.
+ * appendAudit() is the sole write path.
  */
 
 const fs = require('fs');
 const path = require('path');
 const aisleConfig = require('../core/config.cjs');
 
-const INGRESS_ENFORCE_NEW = false;
+// On: a missing or damaged policy denies. The hook holds a mirror of this one.
+const INGRESS_ENFORCE_NEW = true;
+// Off until O-57: a non-reader subagent under a readable policy is only logged.
+const INGRESS_ENFORCE_NON_READER = false;
 const DEFAULT_DENY_TOOLS = Object.freeze(['WebFetch', 'WebSearch']);
 const DEFAULT_READER_AGENT_TYPES = Object.freeze(['quarantine-reader']);
 // Tools a plain lead call may run under an armed policy (rule
@@ -93,8 +131,45 @@ const TEAMMATE_VALUE_FLAGS = Object.freeze([
   '--agent-type',
   '--effort',
   '--model',
+  '--settings',
+  '--lead-verify-key',
 ]);
 const TEAMMATE_BOOLEAN_FLAGS = Object.freeze(['--dangerously-skip-permissions']);
+// From CLI 2.1.341 a pane teammate of an og or lead repeats --plugin-dir, once
+// per go-claude mod folder its lead loaded (scripts/launch/go-claude-mods.sh,
+// og and lead launches only; no lane carries one). The flag is listed as
+// repeatable, and each value passes only when it is exactly the string
+// <repo root>/<folder> the launchers emit for one of these folders, the repo
+// root being the checkout this module sits in, and its realpath is that same
+// string; no folder may appear twice. The teammate
+// test reads the folder list from go-claude-mods.sh, so a launcher change the
+// policy does not follow fails CI.
+const TEAMMATE_REPEATABLE_VALUE_FLAGS = Object.freeze(['--plugin-dir']);
+const TEAMMATE_PLUGIN_DIR_FOLDERS = Object.freeze([
+  'plugins/forge-mods-act',
+  'plugins/status-board',
+  'plugins/forge-x',
+]);
+// Node resolves links in a module's path, so this is the physical root, as
+// go-claude.sh's `pwd -P` is. A copy of this module outside lib/aisle/ingress
+// (the plugins/4ge vendor copy) computes a root no mod folder sits under, so a
+// --plugin-dir there always fails closed.
+const TEAMMATE_PLUGIN_DIR_ROOT = path.resolve(__dirname, '..', '..', '..');
+// --settings passes only in the shape of the inline objects that
+// scripts/launch/go-claude.sh hands every lane and its teammates inherit. Each
+// key is pinned to the value go-claude emits, so a new key or a changed value
+// there fails closed until it is listed here (the teammate test reads every
+// go-claude --settings literal and fails CI when one stops passing).
+const TEAMMATE_SETTINGS_KEYS = Object.freeze(['advisorModel', 'env', 'statusLine']);
+const TEAMMATE_SETTINGS_ADVISOR_MODEL = '';
+const TEAMMATE_SETTINGS_ENV_KEY = 'DISABLE_AUTO_COMPACT';
+const TEAMMATE_SETTINGS_STATUSLINE_KEYS = Object.freeze(['type', 'command', 'refreshInterval']);
+const TEAMMATE_SETTINGS_STATUSLINE_TYPE = 'command';
+// The tracked statusline command (go-claude-lane-statusline.test.js holds the
+// go-claude copy to .claude/settings.json).
+const TEAMMATE_SETTINGS_STATUSLINE_COMMAND = 'node plugins/4ge/bin/hud-engine.cjs --mode=statusline --max-rows=8';
+// The argv is decoded as latin1, so string length equals the byte count.
+const TEAMMATE_SETTINGS_MAX_BYTES = 4 * 1024;
 // The only intermediates the walk may pass between the hook and the claude.
 const TEAMMATE_SHELL_EXE_BASENAMES = Object.freeze(['sh', 'dash', 'bash']);
 // Fixed failure tokens; the audit reason carries only one of these, never
@@ -116,6 +191,9 @@ const TEAMMATE_WHY_TOKENS = Object.freeze([
   'type-mismatch',
   'agent-id-missing',
   'parent-session-missing',
+  'settings-shape',
+  'lead-verify-key-empty',
+  'plugin-dir-shape',
   'proc-read-error',
 ]);
 
@@ -123,9 +201,13 @@ const TEAMMATE_WHY_TOKENS = Object.freeze([
  * Real /proc reads. readPpid returns the raw /proc/<pid>/stat text; the
  * resolver parses the ppid itself so the parse is under test. readCmdline
  * returns the raw bytes; the resolver decodes them as latin1 so string
- * equality is byte equality.
+ * equality is byte equality. realpath resolves one --plugin-dir value, only
+ * after every argv check has passed and the value is exactly a mod path.
  */
 const DEFAULT_PROC_READER = Object.freeze({
+  realpath(value) {
+    return fs.realpathSync(value);
+  },
   readExe(pid) {
     return fs.readlinkSync(`/proc/${pid}/exe`);
   },
@@ -190,8 +272,8 @@ function readPolicyBounded(filePath) {
 
 /**
  * Read policy state without collapsing absence, oversize, and corruption.
- * Read-side link/owner/mode hardening remains a B3 flip gate; this bounded read
- * intentionally preserves base's link-following behavior in soak mode.
+ * Read-side link/owner/mode hardening is still open (B3): this bounded read
+ * follows a link, as base did.
  */
 function loadPolicyState(stateDir) {
   let loaded;
@@ -382,38 +464,135 @@ function cmdlineArgv(raw) {
 
 /**
  * argv[0] is ignored. Every later token is an allowed flag, in two-token form
- * only, at most once; value flags take the next token as a value that does
- * not start with "--".
+ * only; value flags take the next token as a value that does not start with
+ * "--". A flag appears at most once, except a repeatable value flag, whose
+ * values are collected in order into lists[flag].
  */
 function parseTeammateArgv(argv) {
   const values = Object.create(null);
+  const lists = Object.create(null);
   const seen = new Set();
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith('--')) return teammateFail('positional-token');
     if (token.includes('=')) return teammateFail('flag-equals-form');
-    if (seen.has(token)) return teammateFail('flag-duplicate');
-    seen.add(token);
+    const repeatable = TEAMMATE_REPEATABLE_VALUE_FLAGS.includes(token);
+    if (!repeatable) {
+      if (seen.has(token)) return teammateFail('flag-duplicate');
+      seen.add(token);
+    }
     if (TEAMMATE_BOOLEAN_FLAGS.includes(token)) continue;
-    if (!TEAMMATE_VALUE_FLAGS.includes(token)) return teammateFail('flag-not-allowed');
+    if (!repeatable && !TEAMMATE_VALUE_FLAGS.includes(token)) return teammateFail('flag-not-allowed');
     if (index + 1 >= argv.length) return teammateFail('flag-value-missing');
     const value = argv[index + 1];
     if (value.startsWith('--')) return teammateFail('flag-value-is-flag');
-    values[token] = value;
+    if (repeatable) {
+      if (!lists[token]) lists[token] = [];
+      lists[token].push(value);
+    } else {
+      values[token] = value;
+    }
     index += 1;
   }
-  return { ok: true, values };
+  return { ok: true, values, lists };
+}
+
+/**
+ * True when --plugin-dir is absent or every value is exactly, as a string, the
+ * path the launchers emit for a distinct go-claude mod folder of this checkout,
+ * <repo root>/<folder>: at most one value per folder, no other spelling. Only
+ * once every value has passed that exact check is each one resolved, and its
+ * realpath must equal the value itself, so a mod folder (or a root ancestor)
+ * that is a link fails closed and realpath never runs on a caller-chosen path.
+ * Values, resolved paths and errors never leave this function.
+ */
+function teammatePluginDirsOk(list, proc) {
+  if (list === undefined) return true;
+  if (!Array.isArray(list) || list.length > TEAMMATE_PLUGIN_DIR_FOLDERS.length) return false;
+  if (new Set(list).size !== list.length) return false;
+  const allowed = TEAMMATE_PLUGIN_DIR_FOLDERS.map((folder) => path.join(TEAMMATE_PLUGIN_DIR_ROOT, folder));
+  for (const value of list) {
+    if (typeof value !== 'string' || !allowed.includes(value)) return false;
+  }
+  for (const value of list) {
+    let resolved;
+    try {
+      resolved = proc.realpath(value);
+    } catch (_error) {
+      return false;
+    }
+    if (resolved !== value) return false;
+  }
+  return true;
 }
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isNonBlankString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+// True when value is a plain object whose own keys are exactly `keys`.
+function hasExactlyKeys(value, keys) {
+  if (!isPlainObject(value)) return false;
+  const own = Object.keys(value);
+  return own.length === keys.length && own.every((key) => keys.includes(key));
+}
+
+/**
+ * True when --settings is absent or holds the go-claude shape: text of at most
+ * TEAMMATE_SETTINGS_MAX_BYTES that starts with "{" and is the canonical compact
+ * JSON (JSON.stringify round trip) of a non-empty plain object whose keys are
+ * all in TEAMMATE_SETTINGS_KEYS, where advisorModel is "", env is exactly
+ * { DISABLE_AUTO_COMPACT: <string> }, and statusLine is exactly type
+ * "command", the tracked command and a finite numeric refreshInterval.
+ * Returns a boolean only: the value and any parse error never leave this
+ * function.
+ */
+function teammateSettingsShapeOk(value) {
+  if (value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  if (value.length > TEAMMATE_SETTINGS_MAX_BYTES || !value.startsWith('{')) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch (_error) {
+    return false;
+  }
+  if (!isPlainObject(parsed) || JSON.stringify(parsed) !== value) return false;
+  const keys = Object.keys(parsed);
+  if (keys.length === 0 || !keys.every((key) => TEAMMATE_SETTINGS_KEYS.includes(key))) return false;
+  if (hasOwn(parsed, 'advisorModel') && parsed.advisorModel !== TEAMMATE_SETTINGS_ADVISOR_MODEL) {
+    return false;
+  }
+  if (hasOwn(parsed, 'env')) {
+    if (!hasExactlyKeys(parsed.env, [TEAMMATE_SETTINGS_ENV_KEY])) return false;
+    if (typeof parsed.env[TEAMMATE_SETTINGS_ENV_KEY] !== 'string') return false;
+  }
+  if (hasOwn(parsed, 'statusLine')) {
+    const line = parsed.statusLine;
+    if (!hasExactlyKeys(line, TEAMMATE_SETTINGS_STATUSLINE_KEYS)) return false;
+    if (line.type !== TEAMMATE_SETTINGS_STATUSLINE_TYPE) return false;
+    if (line.command !== TEAMMATE_SETTINGS_STATUSLINE_COMMAND) return false;
+    if (!Number.isFinite(line.refreshInterval)) return false;
+  }
+  return true;
+}
+
 /**
  * Resolve a tmux teammate's launch identity from /proc. Never throws: returns
  * { ok: true } or { ok: false, why: '<token>' }.
- * opts.proc = { readExe(pid), readCmdline(pid), readPpid(pid) } (test seam;
- * defaults to DEFAULT_PROC_READER); opts.startPid defaults to process.pid.
+ * opts.proc = { readExe(pid), readCmdline(pid), readPpid(pid), realpath(path) }
+ * (test seam; defaults to DEFAULT_PROC_READER; realpath is called only for
+ * exact mod-path --plugin-dir values, so a reader without it fails such an
+ * argv closed);
+ * opts.startPid defaults to process.pid.
  */
 function resolveTeammateLaunch(agentType, opts = {}) {
   try {
@@ -434,6 +613,13 @@ function resolveTeammateLaunch(agentType, opts = {}) {
     if (!isNonEmptyString(values['--agent-id'])) return teammateFail('agent-id-missing');
     if (!isNonEmptyString(values['--parent-session-id'])) {
       return teammateFail('parent-session-missing');
+    }
+    if (!teammateSettingsShapeOk(values['--settings'])) return teammateFail('settings-shape');
+    if ('--lead-verify-key' in values && !isNonBlankString(values['--lead-verify-key'])) {
+      return teammateFail('lead-verify-key-empty');
+    }
+    if (!teammatePluginDirsOk(parsed.lists['--plugin-dir'], proc)) {
+      return teammateFail('plugin-dir-shape');
     }
     return { ok: true };
   } catch (_error) {
@@ -530,7 +716,7 @@ function appendAudit(stateDir, event) {
 
 /**
  * Pure verdict apart from the teammate /proc branch. opts.enforceNew, opts.proc
- * and opts.startPid are test-only seams; enforceNew overrides the source switch.
+ * and opts.startPid are test-only seams; enforceNew overrides both source switches.
  */
 function check(input, opts = {}) {
   if (!input || typeof input.tool_name !== 'string' || input.tool_name.length === 0) {
@@ -612,19 +798,22 @@ function check(input, opts = {}) {
     };
   }
 
+  // A damaged policy is judged before the caller, so its rule covers helpers too.
+  // newDenySwitch stays null for a deny that no switch can soften.
   let rule = matchRule;
-  let isNewDeny = false;
+  let newDenySwitch = null;
   if (state.kind === 'absent') {
     rule = 'policy-absent-armed';
-    isNewDeny = true;
+    newDenySwitch = INGRESS_ENFORCE_NEW;
   } else if (state.kind === 'corrupt') {
     rule = 'policy-corrupt';
-    isNewDeny = true;
-  } else if (identity.has_agent_id) {
-    rule = 'non-reader-subagent';
-    isNewDeny = true;
+    newDenySwitch = INGRESS_ENFORCE_NEW;
   } else if (state.kind === 'oversize') {
     rule = 'policy-oversize';
+    if (identity.has_agent_id) newDenySwitch = INGRESS_ENFORCE_NEW;
+  } else if (identity.has_agent_id) {
+    rule = 'non-reader-subagent';
+    newDenySwitch = INGRESS_ENFORCE_NON_READER;
   } else if (state.kind === 'armed-nonboolean') {
     rule = 'policy-enabled-nonboolean';
   }
@@ -665,8 +854,8 @@ function check(input, opts = {}) {
 
   const enforceNew = typeof opts.enforceNew === 'boolean'
     ? opts.enforceNew
-    : INGRESS_ENFORCE_NEW;
-  if (isNewDeny && !enforceNew) {
+    : newDenySwitch;
+  if (newDenySwitch !== null && !enforceNew) {
     return {
       deny: false,
       stderr: soakStderr(rule),
@@ -698,10 +887,12 @@ module.exports = {
   denyStderr,
   resolveTeammateLaunch,
   DEFAULT_PROC_READER,
+  TEAMMATE_PLUGIN_DIR_FOLDERS,
   DEFAULT_DENY_TOOLS,
   DEFAULT_READER_AGENT_TYPES,
   LEAD_SNIPPET_TOOLS,
   leadSnippetSearchOn,
   INGRESS_ENFORCE_NEW,
+  INGRESS_ENFORCE_NON_READER,
   MAX_POLICY_BYTES,
 };

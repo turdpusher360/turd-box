@@ -148,18 +148,56 @@ describe('mergeHarnessStdin — CC 2.1.280 stdin shape', () => {
     expect(state.session.contextLabel).toBe('of 200K');
   });
 
-  it('derives remainingTokens from window size minus total_input_tokens', () => {
+  it('does not show zero remaining when cumulative input exceeds the window', () => {
     const state = freshState();
-    mergeHarnessStdin(state, { context_window: cw280() });
-    expect(state.session.remainingTokens).toBe(1000000 - 118000);
+    mergeHarnessStdin(state, { context_window: {
+      context_window_size: 1048576,
+      used_percentage: 18,
+      remaining_percentage: 82,
+      total_input_tokens: 1400000,
+      current_usage: {
+        input_tokens: 188743,
+        output_tokens: 1200,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      },
+    } });
+    expect(state.session.remainingTokens).toBe(859832);
   });
 
-  it('falls back to remaining_percentage when total_input_tokens is absent', () => {
+  it('preserves explicit zero remaining even when there is percentage and resident data', () => {
+    const state = freshState();
+    mergeHarnessStdin(state, { context_window: { ...cw280(), remaining_tokens: 0 } });
+    expect(state.session.remainingTokens).toBe(0);
+  });
+
+  it('prefers remaining_percentage to used_percentage and resident tokens', () => {
+    const state = freshState();
+    mergeHarnessStdin(state, { context_window: { ...cw280(), remaining_percentage: 87 } });
+    expect(state.session.remainingTokens).toBe(870000);
+  });
+
+  it('uses the complement of used_percentage when remaining_percentage is absent', () => {
     const state = freshState();
     const cw = cw280();
-    delete cw.total_input_tokens;
+    delete cw.remaining_percentage;
     mergeHarnessStdin(state, { context_window: cw });
     expect(state.session.remainingTokens).toBe(880000);
+  });
+
+  it('falls back to resident input and cache tokens with a legacy window size', () => {
+    const state = freshState();
+    mergeHarnessStdin(state, { context_window: {
+      total_tokens: 200000,
+      total_input_tokens: 1400000,
+      current_usage: {
+        input_tokens: 10000,
+        output_tokens: 5000,
+        cache_creation_input_tokens: 20000,
+        cache_read_input_tokens: 30000,
+      },
+    } });
+    expect(state.session.remainingTokens).toBe(140000);
   });
 
   // Row 3 of the statusline shows the last response's output tokens only; the
@@ -182,8 +220,7 @@ describe('mergeHarnessStdin — CC 2.1.280 stdin shape', () => {
     mergeHarnessStdin(state, { context_window: cw });
     expect(state.session.inputTokens).toBe(0);
     expect(state.session.cacheReadTokens).toBe(0);
-    // total_input_tokens still drives the remaining-token figure.
-    expect(state.session.remainingTokens).toBe(cw.context_window_size - cw.total_input_tokens);
+    expect(state.session.remainingTokens).toBe(880000);
   });
 
   it('maps output_style.name to session.outputStyle', () => {
@@ -286,10 +323,11 @@ describe('mergeHarnessStdin — context tokens', () => {
     expect(state.session.contextTokensApprox).toBe(true);
   });
 
-  it('does not treat total_input_tokens as the used tokens', () => {
+  it('leaves used and remaining tokens unset with only cumulative input and a window size', () => {
     const state = freshState();
     mergeHarnessStdin(state, { context_window: { total_input_tokens: 999999, context_window_size: 1000000 } });
     expect(state.session.contextTokens).toBeUndefined();
+    expect(state.session.remainingTokens).toBeNull();
   });
 
   it.each([

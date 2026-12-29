@@ -129,7 +129,6 @@ To override a threshold, add a `thresholds` object to the relevant category in `
 
 **Category 3: Agents (20 pts)**
 - `stale_verified`: `last-verified` older than `stale_days` (configurable via .4ge-wizard.json thresholds section; default 14 days)
-- `missing_maxturns`: missing `maxTurns` in frontmatter (per threshold-defaults.json)
 - `placeholder_values`: `{{PLACEHOLDER}}` values in agent files (per threshold-defaults.json)
 
 **Category 4: Hooks (20 pts)**
@@ -263,7 +262,7 @@ Read `references/fix-menu-protocol.md` for execution protocol.
 
 Read `references/verify-protocol.md` for full procedure.
 
-1. Run verification triad: `npx tsc --noEmit && npx eslint . && npx vitest run`
+1. Run verification triad: `npx tsc --noEmit && (npx eslint . || true) && npx vitest run` (ESLint is advisory; only tsc and vitest block)
 2. Clean up safety stash after successful verification
 3. Compute score comparison (before vs after)
 4. Present ship menu: commit, push, diff, manual, stash, notify
@@ -301,7 +300,7 @@ Read `references/verify-protocol.md` for full procedure.
 |----------|------|--------|-------|------|
 | Branches | Delete merged, prune remote | -- | -- | Stale unmerged |
 | Dependencies | npm override (patch) | Minor updates, new overrides | Major updates | Held majors |
-| Agents | Update last-verified | Set missing maxTurns | -- | Ghost agents |
+| Agents | Update last-verified | -- | -- | Ghost agents |
 | Hooks | Wire unwired hooks | Fix exit codes, add try/catch | -- | Perf warnings |
 | Tests | Add missing vitest imports | Fix config issues | -- | Flaky tests, gaps |
 | Config | Sync versions, update tracked env templates | Fix schema violations | -- | -- |

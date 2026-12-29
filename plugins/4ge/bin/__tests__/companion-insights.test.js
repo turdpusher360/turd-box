@@ -1470,4 +1470,42 @@ describe('companion-insights', () => {
       expect(seen.some((text) => typeof text === 'string' && text.length > 0)).toBe(true);
     });
   });
+
+  // ── per-session rotation (S768) ──────────────────────────────────────────────
+  // The insight text is built from the rendering session's own state; the rotation
+  // gate is kept per session so one session's insight never silences another's.
+  describe('per-session rotation (S768)', () => {
+    it('rotates each session on its own and keeps the unscoped state separate', () => {
+      seedOpenState();
+      const { getInsight } = requireFresh();
+
+      expect(typeof getInsight({}, { sessionId: 'sess-A' })).toBe('string');
+      expect(getInsight({}, { sessionId: 'sess-A' })).toBeNull();
+      expect(typeof getInsight({}, { sessionId: 'sess-B' })).toBe('string');
+
+      // The unscoped caller (full-mode cards, hud-x) still uses the top-level fields.
+      expect(typeof getInsight({})).toBe('string');
+      expect(getInsight({})).toBeNull();
+      expect(getInsight({}, { sessionId: 'sess-B' })).toBeNull();
+    });
+
+    it('keeps the rotation file bounded to the newest 64 sessions', () => {
+      const now = Date.now();
+      const bySession = {};
+      for (let i = 0; i < 70; i++) bySession[`sess-${i}`] = { lastInsightAt: now - 999999 + i, lastInsightId: null };
+      fs.writeFileSync(
+        path.join(tmpDir, '_runs', 'os', '.companion-insights.json'),
+        JSON.stringify({ lastInsightAt: 0, lastInsightId: '__none__', bySession }),
+      );
+      const { getInsight } = requireFresh();
+      expect(typeof getInsight({}, { sessionId: 'sess-new' })).toBe('string');
+
+      const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, '_runs', 'os', '.companion-insights.json'), 'utf8'));
+      const keys = Object.keys(saved.bySession);
+      expect(keys.length).toBe(64);
+      expect(keys).toContain('sess-new');
+      expect(keys).not.toContain('sess-0');
+      expect(saved.lastInsightId).toBe('__none__');
+    });
+  });
 });

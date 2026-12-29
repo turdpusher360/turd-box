@@ -7,8 +7,11 @@
 // print it and stop before loading ~25 modules and reading drvfs state.
 // Any failure (TTY, EAGAIN, no cache, bad JSON) falls through to the normal
 // full render; the pre-read stdin is then reused by the CLI entry below.
+// A miss takes the session's render lock first: while another render for the
+// same session is in flight, this poll serves that session's last frame.
 let PREREAD_STDIN = null;
 let STATUSLINE_CACHE = null;
+let STATUSLINE_LOCK = null;
 function isStatuslineArgv(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--mode=statusline') return true;
@@ -17,10 +20,11 @@ function isStatuslineArgv(argv) {
   return false;
 }
 // Environment keys the statusline render reads (width, color, context line,
-// companion state path, project root). Any change to one is a cache miss.
+// companion state path, project root, launcher role for the S788 role badge).
+// Any change to one is a cache miss.
 const STATUSLINE_ENV_KEYS = [
   'CLAUDE_PROJECT_DIR', 'COLUMNS', 'LINES', 'TERM', 'COLORTERM', 'NO_COLOR',
-  'CLICOLOR', 'CLICOLOR_FORCE', 'COMPANION_STATE_PATH',
+  'CLICOLOR', 'CLICOLOR_FORCE', 'COMPANION_STATE_PATH', 'GO_CLAUDE_ROLE',
 ];
 function statuslineCacheExtra(argv) {
   const pe = process.env;
@@ -44,9 +48,13 @@ if (require.main === module && isStatuslineArgv(process.argv.slice(2))) {
       PREREAD_STDIN = require('node:fs').readFileSync(0, 'utf8');
       STATUSLINE_CACHE = require('../lib/hud-statusline-cache.cjs');
       const parsed = STATUSLINE_CACHE.parseStdin(PREREAD_STDIN);
-      const hit = parsed
-        ? STATUSLINE_CACHE.lookup(parsed, { dir: statuslineCacheDir(), extra: statuslineCacheExtra(process.argv.slice(2)) })
-        : null;
+      const cacheOpts = { dir: statuslineCacheDir(), extra: statuslineCacheExtra(process.argv.slice(2)) };
+      let hit = parsed ? STATUSLINE_CACHE.lookup(parsed, cacheOpts) : null;
+      if (hit === null && parsed) {
+        STATUSLINE_LOCK = STATUSLINE_CACHE.acquireRender(parsed, cacheOpts);
+        if (STATUSLINE_LOCK === null) hit = STATUSLINE_CACHE.lookupStale(parsed, cacheOpts);
+        else process.on('exit', () => STATUSLINE_LOCK.release());
+      }
       if (hit !== null) {
         process.stdout.write(hit);
         return; // module-scope return (CJS wrapper): skip the full render
@@ -58,25 +66,29 @@ if (require.main === module && isStatuslineArgv(process.argv.slice(2))) {
 const { colorize, stripAnsi, displayWidth, fitAnsi } = require('./hud-palette.cjs');
 const { buildCanonicalState, countNotReady } = require('./hud-state.cjs');
 const { createCanvas, paintRows, allocateVerticalZones, render } = require('./hud-canvas.cjs');
-const { renderFaceZone, ZONE_META: FACE_META } = require('./hud-zone-face.cjs');
 const { renderHealthZone, ZONE_META: HEALTH_META, computeHealthScore } = require('./hud-zone-health.cjs');
 const { renderColoredOrb } = require('./hud-braille-orb.cjs');
 const path = require('node:path');
 const { isActive: isSessionActive, getFreezeTime } = require('../lib/hud-active-flag.cjs');
-const { renderContextZone, ZONE_META: CONTEXT_META } = require('./hud-zone-context.cjs');
-const { renderForgeZone, ZONE_META: FORGE_META } = require('./hud-zone-forge.cjs');
-const { renderCapsZone, ZONE_META: CAPS_META } = require('./hud-zone-caps.cjs');
-const { renderBadgesZone, ZONE_META: BADGES_META } = require('./hud-zone-badges.cjs');
-const { renderSessionZone, ZONE_META: SESSION_META } = require('./hud-zone-session.cjs');
-const { renderCommandCards, ZONE_META: CARDS_META } = require('./hud-zone-cards.cjs');
 const { renderRateLimitZone, renderRateLimitCompact, RATE_META, rateVisible } = require('./hud-zone-rate-limit.cjs');
-const { renderActivityZone, ZONE_META: ACTIVITY_META, activityVisible } = require('./hud-zone-activity.cjs');
-const { renderForgeProgressZone, ZONE_META: FORGE_PROGRESS_META, forgeProgressVisible } = require('./hud-zone-forge-progress.cjs');
-const { renderGitStatusZone, ZONE_META: GIT_STATUS_META, gitStatusVisible } = require('./hud-zone-git-status.cjs');
 const { renderRigZone, renderRigCompact, RIG_META, rigContextVisible } = require('./hud-zone-rig.cjs');
-const { renderMoonphaseZone, ZONE_META: MOONPHASE_META, moonphaseVisible } = require('./hud-zone-moonphase.cjs');
-const { renderWeasleyZone, ZONE_META: WEASLEY_META, weasleyVisible } = require('./hud-zone-weasley.cjs');
 const { renderBoardZone, ZONE_META: BOARD_META, boardVisible } = require('./hud-zone-board.cjs');
+// Zones an ordinary statusline tick never draws (only full, zone and strip modes, or a
+// reactive event that names them) load on first use, like substrate and scene below. A
+// full statusline render spent about 60% of its wall time opening modules on drvfs.
+const lazyZone = (file) => () => require(file);
+const faceZone = lazyZone('./hud-zone-face.cjs');
+const contextZone = lazyZone('./hud-zone-context.cjs');
+const forgeZone = lazyZone('./hud-zone-forge.cjs');
+const capsZone = lazyZone('./hud-zone-caps.cjs');
+const badgesZone = lazyZone('./hud-zone-badges.cjs');
+const sessionZone = lazyZone('./hud-zone-session.cjs');
+const cardsZone = lazyZone('./hud-zone-cards.cjs');
+const activityZone = lazyZone('./hud-zone-activity.cjs');
+const forgeProgressZone = lazyZone('./hud-zone-forge-progress.cjs');
+const gitStatusZone = lazyZone('./hud-zone-git-status.cjs');
+const moonphaseZone = lazyZone('./hud-zone-moonphase.cjs');
+const weasleyZone = lazyZone('./hud-zone-weasley.cjs');
 const { loadHudData, mergeHarnessStdin, resolveSessionUptime, applySessionIsolation } = require('./hud-data-loader.cjs');
 const { countSessionToolUses } = require('./hud-tool-count.cjs');
 // Substrate and scene modes are never reached from the statusline: load them on first use so
@@ -108,11 +120,11 @@ function resolveProjectRoot({
 }
 
 const ZONE_CATALOG = [
-  { key: 'face', meta: FACE_META, render: renderFaceZone },
+  { key: 'face', get meta() { return faceZone().ZONE_META; }, render: (...a) => faceZone().renderFaceZone(...a) },
   // No `compact` renderer: the statusline's one context readout is row 1's
   // `◈ %`; a compact `ctx budget` feed row repeated it (operator report
   // 2026-09-28). renderContextCompact stays exported from hud-zone-context.cjs.
-  { key: 'context', meta: CONTEXT_META, render: renderContextZone },
+  { key: 'context', get meta() { return contextZone().ZONE_META; }, render: (...a) => contextZone().renderContextZone(...a) },
   {
     key: 'health',
     meta: HEALTH_META,
@@ -121,29 +133,51 @@ const ZONE_CATALOG = [
   },
   { key: 'board', meta: BOARD_META, render: renderBoardZone, visible: boardVisible },
   { key: 'rig', aliases: ['rig-context'], meta: RIG_META, render: renderRigZone, compact: renderRigCompact, visible: rigContextVisible },
-  { key: 'caps', aliases: ['capabilities'], meta: CAPS_META, render: renderCapsZone, composite: false },
-  { key: 'forge', meta: FORGE_META, render: renderForgeZone, visible: (state) => !!(state.forge && state.forge.active) },
-  { key: 'badges', meta: BADGES_META, render: renderBadgesZone, composite: false },
+  { key: 'caps', aliases: ['capabilities'], get meta() { return capsZone().ZONE_META; }, render: (...a) => capsZone().renderCapsZone(...a), composite: false },
+  { key: 'forge', get meta() { return forgeZone().ZONE_META; }, render: (...a) => forgeZone().renderForgeZone(...a), visible: (state) => !!(state.forge && state.forge.active) },
+  { key: 'badges', get meta() { return badgesZone().ZONE_META; }, render: (...a) => badgesZone().renderBadgesZone(...a), composite: false },
   {
     key: 'cards',
-    meta: CARDS_META,
-    render: (state) => renderCommandCards(state, (state.terminal && state.terminal.cols) || 80),
+    get meta() { return cardsZone().ZONE_META; },
+    render: (state) => cardsZone().renderCommandCards(state, (state.terminal && state.terminal.cols) || 80),
     composite: false,
   },
-  { key: 'session', meta: SESSION_META, render: renderSessionZone, composite: false },
+  { key: 'session', get meta() { return sessionZone().ZONE_META; }, render: (...a) => sessionZone().renderSessionZone(...a), composite: false },
   { key: 'rate', meta: RATE_META, render: renderRateLimitZone, compact: renderRateLimitCompact, visible: rateVisible },
-  { key: 'activity', meta: ACTIVITY_META, render: renderActivityZone, visible: activityVisible, composite: false },
+  {
+    key: 'activity',
+    get meta() { return activityZone().ZONE_META; },
+    render: (...a) => activityZone().renderActivityZone(...a),
+    visible: (state) => activityZone().activityVisible(state),
+    composite: false,
+  },
   {
     key: 'forgeProgress',
     aliases: ['forge-progress'],
-    meta: FORGE_PROGRESS_META,
-    render: renderForgeProgressZone,
-    visible: forgeProgressVisible,
+    get meta() { return forgeProgressZone().ZONE_META; },
+    render: (...a) => forgeProgressZone().renderForgeProgressZone(...a),
+    visible: (state) => forgeProgressZone().forgeProgressVisible(state),
     composite: false,
   },
-  { key: 'gitStatus', aliases: ['git-status', 'git'], meta: GIT_STATUS_META, render: renderGitStatusZone, visible: gitStatusVisible },
-  { key: 'moonphase', meta: MOONPHASE_META, render: renderMoonphaseZone, visible: moonphaseVisible },
-  { key: 'weasley', meta: WEASLEY_META, render: renderWeasleyZone, visible: weasleyVisible },
+  {
+    key: 'gitStatus',
+    aliases: ['git-status', 'git'],
+    get meta() { return gitStatusZone().ZONE_META; },
+    render: (...a) => gitStatusZone().renderGitStatusZone(...a),
+    visible: (state) => gitStatusZone().gitStatusVisible(state),
+  },
+  {
+    key: 'moonphase',
+    get meta() { return moonphaseZone().ZONE_META; },
+    render: (...a) => moonphaseZone().renderMoonphaseZone(...a),
+    visible: (state) => moonphaseZone().moonphaseVisible(state),
+  },
+  {
+    key: 'weasley',
+    get meta() { return weasleyZone().ZONE_META; },
+    render: (...a) => weasleyZone().renderWeasleyZone(...a),
+    visible: (state) => weasleyZone().weasleyVisible(state),
+  },
 ];
 
 const REACTIVE_STATUSLINE_ZONES = statuslineZoneMap();
@@ -454,9 +488,12 @@ function renderFull(rawState) {
 // When healthy, a model-specific face is shown (W5 T5.1); when degraded, expression system takes over.
 
 const MODEL_FACE = {
+  'claude-fable-5-2':    { expr: 'determined', color: 'accent' },  // Fable 5.2: on the ask list since 2026-11-10
   'claude-fable-5-1':    { expr: 'determined', color: 'accent' },  // Fable 5.1: operator target since CC 2.1.257
   'claude-fable-5':      { expr: 'determined', color: 'accent' },  // S398: Mythos-class flagship
+  'claude-mythos-5-2':   { expr: 'determined', color: 'accent' },  // Mythos 5.2: same tier as Fable 5.2
   'claude-mythos-5-1':   { expr: 'determined', color: 'accent' },  // S706: Mythos 5.1 follows the Fable treatment
+  'claude-opus-5-6':     { expr: 'determined', color: 'accent' },  // Opus 5.6: added in CC 2.1.354, 1M
   'claude-opus-5-5':     { expr: 'determined', color: 'accent' },  // Opus 5.5: default Opus since CC 2.1.280
   'claude-opus-5':       { expr: 'determined', color: 'accent' },
   'claude-opus-4-8':     { expr: 'determined', color: 'accent' },  // S398: explicit entry
@@ -464,8 +501,10 @@ const MODEL_FACE = {
   'claude-opus-4-6':     { expr: 'determined', color: 'accent' },
   'claude-opus-4-6[1m]': { expr: 'determined', color: 'accent' },
   'claude-sonnet-4-6':   { expr: 'thinking',    color: 'accent' },
+  'claude-sonnet-5-6':   { expr: 'thinking',   color: 'accent' },  // Sonnet 5.6: added in CC 2.1.354, 1M
   'claude-sonnet-5-5':   { expr: 'thinking',    color: 'accent' },  // Sonnet 5.5: default Sonnet on the Anthropic API since CC 2.1.284, 1M
   'claude-sonnet-5':     { expr: 'thinking',    color: 'accent' },  // Sonnet 5: adaptive thinking, 1M
+  'claude-haiku-5-5':    { expr: 'sleepy',     color: 'muted' },  // Haiku 5.5: the only Haiku in use
   'claude-haiku-4-5':    { expr: 'sleepy',     color: 'muted' },
 };
 
@@ -487,7 +526,7 @@ function resolveModelFace(modelId) {
 // across each visible glyph. Declared in docs/reference/hud-vocabulary.md §10/§32.
 // Static (not animated) by design: idle renders stay byte-identical so the mobile
 // Termius freeze invariant (§5) holds. Spaces keep no hue. The cyan trio
-// (opus/sonnet/haiku) keep their solid spectrum colors, except the S706 labels below.
+// (opus/sonnet/haiku) keep their solid spectrum colors, except the S706 and S795 labels below.
 const FABLE_RAINBOW = [196, 208, 226, 46, 51, 27, 129];  // red→orange→yellow→green→cyan→blue→violet
 function rainbowize(text, steps = FABLE_RAINBOW) {
   let out = '';
@@ -502,15 +541,32 @@ function rainbowize(text, steps = FABLE_RAINBOW) {
 
 // S706 (operator ask): Mythos follows the Fable rainbow on its family word, but its
 // version renders solid red; Opus 5.5 gets a gold-to-amber run across family word and
-// version. Both static, under the same freeze invariant. Other Opus versions stay 117.
+// version. Both static, under the same freeze invariant. Other Opus versions stay 117,
+// except 5.6 (S795, below).
 const MYTHOS_VERSION_RED = 196;
 const OPUS_55_GOLD = [220, 214, 178, 172];  // gold→amber
+// S788 (operator ask): Fable 5.2 gets its own run, "aurora": hot pink through violet
+// and blue to mint, one hue per glyph of "fable 5.2". Static, same freeze invariant.
+// Every other Fable version keeps FABLE_RAINBOW.
+const FABLE_52_AURORA = [199, 171, 135, 99, 63, 39, 45, 49];  // pink→orchid→violet→indigo→blue→azure→cyan→mint
+// S788 (operator pick): Mythos 5.2 gets "solar": yellow through orange and coral to
+// magenta-pink, one hue per glyph of "mythos 5.2" (nine, so the run never wraps).
+// Static, same freeze invariant. Every other Mythos version keeps the S706 label.
+const MYTHOS_52_SOLAR = [227, 221, 215, 209, 203, 197, 198, 199, 200];  // yellow→gold→peach→orange→coral→red-pink→deep pink→hot pink→magenta-pink
+// S795 (operator ask: Opus 5.6 picks its own color, like Opus 5.5's own run): "evergreen" is deep
+// emerald through mint to snow, one hue per glyph of "opus 5.6" (seven), each brighter than
+// the one before, so the digit that tells 5.6 from 5.5 is the brightest. Static, same
+// freeze invariant.
+const OPUS_56_EVERGREEN = [35, 42, 48, 85, 121, 158, 194];  // emerald→jade→spring→mint→pale mint→frost→snow
 function renderModelLabel(family, ver, solidColor) {
   const text = `${family}${ver ? ` ${ver}` : ''}`;
+  if (family === 'fable' && ver === '5.2') return rainbowize(text, FABLE_52_AURORA);
   if (family === 'fable') return rainbowize(text);
+  if (family === 'mythos' && ver === '5.2') return rainbowize(text, MYTHOS_52_SOLAR);
   if (family === 'mythos') {
     return ver ? `${rainbowize(family)} \x1b[38;5;${MYTHOS_VERSION_RED}m${ver}\x1b[0m` : rainbowize(family);
   }
+  if (family === 'opus' && ver === '5.6') return rainbowize(text, OPUS_56_EVERGREEN);
   if (family === 'opus' && ver === '5.5') return rainbowize(text, OPUS_55_GOLD);
   return `${solidColor}${text}\x1b[0m`;
 }
@@ -891,6 +947,15 @@ function loadBootCoherence() {
   return _bootCoherenceMod;
 }
 
+// Role badge spec ({ text, ramp } or { text, solid }, validated by hud-state's
+// coerceRoleBadge) to ANSI: a ramp runs one hue per glyph via rainbowize.
+function renderRoleBadge(badge) {
+  if (!badge || typeof badge.text !== 'string' || !badge.text) return '';
+  if (Array.isArray(badge.ramp) && badge.ramp.length > 0) return rainbowize(badge.text, badge.ramp);
+  if (Number.isInteger(badge.solid)) return `\x1b[38;5;${badge.solid}m${badge.text}\x1b[0m`;
+  return '';
+}
+
 function renderStatusLine(rawState, maxRows) {
   // The statusline render mode gets its own width cap (hud-state
   // MAX_STATUSLINE_COLS); every row below is fitted to state.terminal.cols.
@@ -921,7 +986,7 @@ function renderStatusLine(rawState, maxRows) {
   const faceStr = resolveCompanionFace(rawState, palette, modelFace, { resolved: companionState });
   const modelId = session.modelId || session.model || '';
   const modelFamily = modelId.includes('fable') ? 'fable' : modelId.includes('mythos') ? 'mythos' : modelId.includes('opus') ? 'opus' : modelId.includes('sonnet') ? 'sonnet' : modelId.includes('haiku') ? 'haiku' : '';
-  // Per-model color (fable, mythos and opus 5.5 bypass this — see renderModelLabel)
+  // Per-model color (fable, mythos, opus 5.5 and opus 5.6 bypass this — see renderModelLabel)
   const modelColors = { opus: '\x1b[38;5;117m', sonnet: '\x1b[38;5;75m', haiku: '\x1b[38;5;110m' };  // brightest, bright, medium
   const modelColor = modelColors[modelFamily] || '\x1b[38;5;252m';
   // Extract version: two-part (opus-4-6 → 4.6) or single-part (fable-5 → 5)
@@ -947,11 +1012,18 @@ function renderStatusLine(rawState, maxRows) {
     repoName = require('node:path').basename(projectRoot);
   } catch { /* no repo label */ }
   const repoLabel = repoName ? `\x1b[38;5;108m${repoName}\x1b[0m` : '';
-  // fable → rainbow (flagship signature); mythos → rainbow + red version; opus 5.5 →
-  // gold run; all others → their solid spectrum color
+  // fable → rainbow (flagship signature), fable 5.2 → aurora run; mythos → rainbow +
+  // red version, mythos 5.2 → solar run; opus 5.5 → gold run, opus 5.6 →
+  // evergreen run; all others → their solid spectrum color
   const modelRender = renderModelLabel(modelFamily, modelVer, modelColor);
   const idCore = `${modelRender}${sessionLabel ? ` \x1b[38;5;237m\u00B7\x1b[0m ${sessionLabel}` : ''}`;
-  const modelLabel = repoLabel ? `${repoLabel} \x1b[38;5;237m\u00B7\x1b[0m ${idCore}` : idCore;
+  const repoIdCore = repoLabel ? `${repoLabel} \x1b[38;5;237m\u00B7\x1b[0m ${idCore}` : idCore;
+  // Role badge (S788): the launcher role, so lead / og feed / og personal read apart at a
+  // glance. It is its own row-1 segment right after `\u25C8` (operator, S788: after the context
+  // metric, not before the repo). Static bytes per session (no tick input); no spec, no
+  // badge. A narrow row cuts it below from the same row inputs, so idle renders keep their bytes.
+  const roleBadge = state.session && state.session.roleBadge;
+  const roleBadgeStr = renderRoleBadge(roleBadge);
   const ctxPct = session.contextPct || 0;
   const score = computeHealthScore(caps);
 
@@ -1033,11 +1105,6 @@ function renderStatusLine(rawState, maxRows) {
   const workMinutes = 2 * toolCount + 2 * deliverableLines;
   const humanHours = workMinutes > 0 ? Math.max(1, Math.round(workMinutes / 60)) : 0;
 
-  // Rate limit color
-  function rlColor(pct) {
-    return pct > 80 ? '\x1b[38;5;167m' : pct > 50 ? WN : LO;
-  }
-
   // Braille blank (survives harness trim, unlike normal spaces)
   const BB = '\u2800';
   const orbRow0 = `${BB}${orbLines[0]}   `;
@@ -1056,8 +1123,6 @@ function renderStatusLine(rawState, maxRows) {
 
   const branch = git.branch || '';
   const dirty = dirtyMarker(git);
-  const ahead = Number(git.ahead) || 0;
-  const behind = Number(git.behind) || 0;
   const lastCommitSubj = (Array.isArray(git.recentCommits) && git.recentCommits[0] && git.recentCommits[0].subject) || '';
   const uptimeMins = Math.floor(uptime / 60000);
   const uptimeStr = `${uptimeMins}m`;
@@ -1075,9 +1140,9 @@ function renderStatusLine(rawState, maxRows) {
   // every line, which flushed every feed row to column 0.
   const feedGutter = BB + ' '.repeat(Math.max(0, prefixWidth - 1));
 
-  // Row 1: face · model · caps · ctx% · 5h% ↻timer · effort · think:off
+  // Row 1: face repo · model · S<N> · caps · ◈ ctx · role badge · effort · think:off
   const r1 = [
-    `${faceStr}${facePad}${modelLabel}`,
+    `${faceStr}${facePad}${repoIdCore}`,
   ];
   // Caps ratio reads shared boot/health state \u2014 a foreign-owned boot never
   // renders its capability count on this session's statusline (S595).
@@ -1090,12 +1155,19 @@ function renderStatusLine(rawState, maxRows) {
   const ctxColor = ctxReadout && ctxReadout.role !== 'ok' ? (palette[ctxReadout.role] || '') : '\x1b[38;5;75m';
   const ctxSegment = (text) => `\x1b[1m${ctxColor}\u25C8${RST} ${ctxColor}${text}${RST}`;
   const ctxIndex = r1.push(ctxSegment(ctxReadout ? ctxReadout.text : `${ctxPct}%`)) - 1;
-  if (rl && typeof rl.fiveHour === 'number') {
-    const c5 = rlColor(rl.fiveHour);
-    let l5 = `${c5}5h:${Math.round(rl.fiveHour)}%${RST}`;
-    const cd5 = countdown(rl.fiveHourResetsAt);
-    if (cd5) l5 += ` \x1b[38;5;68m\u21BB${cd5}${RST}`;
-    r1.push(l5);
+  // The badge rides right after `◈`. fitSegments drops from the right, so the badge gives
+  // ground before `◈` by construction; effort and think:off give ground before the badge.
+  const badgeIndex = roleBadgeStr ? r1.push(roleBadgeStr) - 1 : -1;
+  // Usage: 7d only, last on row 2 (operator 2026-11-02: no 5h on the statusline).
+  // The bubble takes row 3, so 7d stays on the statusline while the companion
+  // speaks. The bare figure (no countdown) is the narrow-width fallback.
+  let usage7 = null;
+  let usage7Bare = null;
+  if (rl && typeof rl.sevenDay === 'number') {
+    const c7 = rl.sevenDay > 80 ? '\x1b[38;5;63m' : '\x1b[38;5;104m';  // companion indigo when critical, light indigo normal
+    usage7 = usage7Bare = `${c7}7d:${Math.round(rl.sevenDay)}%${RST}`;
+    const cd7 = countdown(rl.sevenDayResetsAt);
+    if (cd7) usage7 += ` \x1b[38;5;68m\u21BB${cd7}${RST}`;
   }
   const effortLevel = session.effortLevel || '';
   if (effortLevel && effortLevel !== 'high') {
@@ -1111,24 +1183,62 @@ function renderStatusLine(rawState, maxRows) {
     r1[ctxIndex] = ctxSegment(ctxReadout.plain);
     row1 = fitSegments('', r1, SEP2, termCols);
   }
+  // A long role badge gives ground before `◈` (Codex P2 on #593, lead ruling (a)): the fit
+  // above drops it before `◈`, and the compact word keeps its place ahead of it. When `◈`
+  // made the row but the whole badge did not, cut the badge with `…` to the room left (at
+  // least one glyph and `…`, a trailing space trimmed), longest first; with no room for even
+  // that, it stays dropped. When `◈` itself is gone, the badge goes with it. A candidate is
+  // taken only when it keeps `◈` and the cut, so more than the anchor, and fitSegments stops
+  // dropping only once such a row fits: the cut never overflows. Rows where the whole badge
+  // fits never reach this branch, so their bytes are unchanged.
+  if (badgeIndex >= 0 && row1.includes(r1[ctxIndex]) && !row1.includes(r1[badgeIndex])) {
+    const glyphs = Array.from(roleBadge.text);
+    for (let n = glyphs.length - 1; n >= 1; n--) {
+      const head = glyphs.slice(0, n).join('').trimEnd();
+      if (!head) continue;
+      const cutStr = renderRoleBadge({ ...roleBadge, text: `${head}…` });
+      const segs = r1.slice();
+      segs[badgeIndex] = cutStr;
+      const candidate = fitSegments('', segs, SEP2, termCols);
+      if (candidate.includes(r1[ctxIndex]) && candidate.includes(cutStr)) {
+        row1 = candidate;
+        break;
+      }
+    }
+  }
 
-  // Row 2: orb · branch · Σ human · ↑commits · wallclock · ⚒tools · 7d% ↻timer
+  // Row 2: orb · branch · Σ human · wallclock · ⊥tools · 7d% ↻timer
+  // 7d sits last but drops last (operator 2026-11-02): the rate zone outranks the
+  // git readouts (HUD-STANDARDS §4.1), so a full row gives up the other segments
+  // from the right first, then 7d's countdown, and cuts 7d only when it alone
+  // overflows. No ↑ ahead / ↓ behind segments (operator pick 2026-10-29, "Remove
+  // only the arrows").
   const r2 = [];
-  if (branch) { let g = HI + branch + RST; if (dirty) g += WN + dirty + RST; r2.push(g); }
+  let branchSeg = null;
+  if (branch) { branchSeg = HI + branch + RST; if (dirty) branchSeg += WN + dirty + RST; r2.push(branchSeg); }
   if (humanHours > 0) r2.push(`\x1b[1m\x1b[38;5;63m\u03A3${RST} \x1b[38;5;63m~${humanHours}h${RST}`);
-  if (ahead > 0) r2.push(`\x1b[1m\x1b[38;5;111m\u2191${RST} \x1b[38;5;111m${ahead}${RST}`);
-  if (behind > 0) r2.push(`\x1b[1m\x1b[38;5;167m\u2193${RST} \x1b[38;5;167m${behind}${RST}`);
   r2.push(`\x1b[38;5;153m${uptimeStr}${RST}`);
   if (toolCount > 0) r2.push(`\x1b[1m\x1b[38;5;69m\u22A5${RST} \x1b[38;5;69m${toolCount}${RST}`);
-  if (rl && typeof rl.sevenDay === 'number') {
-    const c7 = rl.sevenDay > 80 ? '\x1b[38;5;63m' : '\x1b[38;5;104m';  // companion indigo when critical, light indigo normal
-    let l7 = `${c7}7d:${Math.round(rl.sevenDay)}%${RST}`;
-    const cd7 = countdown(rl.sevenDayResetsAt);
-    if (cd7) l7 += ` \x1b[38;5;68m\u21BB${cd7}${RST}`;
-    r2.push(l7);
-  }
   if (forge.active) r2.push(`${HI}forge:${forge.phase || '?'}${RST}`);
-  const row2 = fitSegments(orbPad0, r2, SEP2, termCols);
+  let row2;
+  if (usage7) {
+    // The other segments that fit ahead of `usage`, dropped from the right.
+    const keptBefore = (usage) => {
+      const kept = r2.slice();
+      while (kept.length > 0 && displayWidth(orbPad0 + [...kept, usage].join(SEP2)) > termCols) kept.pop();
+      return kept;
+    };
+    const usage = (usage7Bare !== usage7 && displayWidth(orbPad0 + usage7) > termCols) ? usage7Bare : usage7;
+    const kept = keptBefore(usage);
+    // The branch drops last of the others (it is first). One too long to fit
+    // whole is cut with '…' to the room left before 7d, not dropped, and never
+    // lands after 7d.
+    const room = termCols - displayWidth(orbPad0 + SEP2 + usage);
+    if (branchSeg && kept.length === 0 && room >= 2) kept.push(fitAnsi(branchSeg, room));
+    row2 = orbPad0 + [...kept, usage].join(SEP2);
+  } else {
+    row2 = fitSegments(orbPad0, r2, SEP2, termCols);
+  }
 
   // Row 3: orb · $cost · tokens · commit subject
   // Human hours moved to row 2 second slot; commit subject gets the breathing room.
@@ -1145,31 +1255,36 @@ function renderStatusLine(rawState, maxRows) {
   }
   const row3 = fitSegments(orbPad1, r3, SEP2, termCols);
 
-  // Companion message check. When active, REPLACE the data rows with a speech
-  // bubble extending right of the companion (face + orb). Single source of voice:
-  // when the companion has something to say, it speaks; data view returns when
-  // the message TTL expires (flash 8s, signal 30s, critical 120s).
+  // Companion message check. When active, the speech bubble takes row 3 (cost,
+  // tokens, commit subject) beside the orb; rows 1-2 keep the model, context,
+  // usage and git readouts. Single source of voice: when the companion has
+  // something to say, it speaks; row 3's data returns when the message TTL
+  // expires (flash 15s, signal 30s, critical 120s).
   const ceiling = maxRows || 8;
   let rows = [row1, row2, row3];
+
+  // The bubble speaks only for this session: its own message slot, then
+  // the unscoped one. The live stdin id wins over a disk-derived session.id.
+  const liveSid = (iso && iso.liveSessionId) || session.id || null;
 
   let msg = null;
   try {
     const cs = require('./companion-state.cjs');
-    const am = cs.activeMessage();
+    const am = cs.activeMessage(liveSid);
     if (am) msg = am;
   } catch { /* no companion */ }
 
   if (!msg) {
     try {
       const { getInsight } = require('./companion-insights.cjs');
-      const insight = getInsight(state);
+      const insight = getInsight(state, { sessionId: liveSid });
       if (insight) msg = { text: insight, tier: 'signal', age: 0 };
     } catch { /* no insights */ }
   }
 
   if (msg) {
-    // Voice from the companion. No stamp glyph — the face IS the speaker, so
-    // text appearing on the same row reads as its speech. Italic ANSI gives
+    // Voice from the companion. No stamp glyph — the orb is its body, so
+    // text on the orb's row reads as its speech. Italic ANSI gives
     // the spoken-voice quality. Trail of braille dots fades into the orb's
     // own Unicode range (U+2800+), suggesting the voice cooling/dispersing
     // back into the companion's body.
@@ -1195,16 +1310,15 @@ function renderStatusLine(rawState, maxRows) {
     const rampCols = 5; // "⠄ ⠂ ⠁"
     // Em dash prefix — literary dialogue convention ("— Yes," he said).
     const dashCols = 2; // "— "
-    const headerLeft = `${faceStr}${facePad}`;
-    const headerLeftCols = displayWidth(headerLeft);
     // Spaces: ramp→text (1) + text→ramp (1)
-    const remaining = Math.max(0, termCols - headerLeftCols - dashCols - rampCols * 2 - 2);
+    // The voice takes row 3, or the last row a lower --max-rows ceiling renders,
+    // beside the face or orb on that row (PR #566 review).
+    const voiceRow = Math.max(0, Math.min(2, ceiling - 1));
+    const voicePrefix = [`${faceStr}${facePad}`, orbPad0, orbPad1][voiceRow];
+    const remaining = Math.max(0, termCols - displayWidth(voicePrefix) - dashCols - rampCols * 2 - 2);
     const text = fitAnsi(msg.text, remaining);
-    rows = [
-      `${headerLeft}${TIER}\u2014${RST} ${rampIn} ${ITAL}${TIER}${text}${RST} ${rampOut}`,
-      orbPad0,
-      orbPad1,
-    ];
+    rows = rows.slice(0, voiceRow);
+    rows.push(`${voicePrefix}${TIER}\u2014${RST} ${rampIn} ${ITAL}${TIER}${text}${RST} ${rampOut}`);
   }
 
   // Boot-coherence flag (rung D, S590): is the boot-status this HUD is rendering actually
@@ -1419,6 +1533,19 @@ if (require.main === module) {
           liveSessionId: stdinData && stdinData.session_id,
           stdin: stdinData,
         });
+        // Role badge (S788): GO_CLAUDE_ROLE from the go-claude launcher, the stdin
+        // session_name (session.sessionName, set by mergeHarnessStdin above) as
+        // fallback, the og seat from its READY receipt, colors from
+        // .4ge/config.json hud.roleBadge. Any failure leaves the row unbadged.
+        try {
+          if (!rawState.session || typeof rawState.session !== 'object') rawState.session = {};
+          rawState.session.roleBadge = require('./role-badge.cjs').resolveRoleBadge({
+            projectRoot: effectiveRoot,
+            sessionId: stdinData && stdinData.session_id,
+            sessionName: rawState.session.sessionName,
+            envRole: process.env.GO_CLAUDE_ROLE,
+          });
+        } catch { /* no badge */ }
       } else {
         // Other modes: generic shallow merge (stdin as state override)
         rawState = loadHudData({
@@ -1476,6 +1603,7 @@ if (require.main === module) {
         const fresh = STATUSLINE_CACHE.parseStdin(input);
         if (fresh) STATUSLINE_CACHE.store(fresh, output, { dir: statuslineCacheDir(), extra: statuslineCacheExtra(args) });
       }
+      if (STATUSLINE_LOCK) STATUSLINE_LOCK.release();
   };
 
   if (PREREAD_STDIN !== null) {

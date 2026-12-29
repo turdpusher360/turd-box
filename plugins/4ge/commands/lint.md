@@ -1,6 +1,7 @@
 ---
 name: lint
 description: Show rule follow-through rates and suggest demotions for under-followed rules
+argument-hint: "[--rule <name> | --suggest-demotions]"
 ---
 
 # /lint
@@ -60,3 +61,12 @@ Demotion candidates (below 20% threshold):
 - Verification-rule events are written to `_runs/rule-compliance.jsonl` by `superpowers-remind.cjs` on non-docs `git commit` attempts.
 - Data points accumulate over sessions. New rules will not have enough history for demotion suggestions.
 - Use `/lint --rule <name>` to inspect individual session entries when debugging false positives.
+
+## Next steps
+
+After the table, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. Never end with a sign-off picker, and never ask the operator to approve the rates.
+
+- After the full table: write `Next: /4ge:lint --suggest-demotions`. It shows only the rules below 20%.
+- A rule is a demotion candidate: write `Next: /4ge:lint --rule <name>`. It shows the session entries for that rule.
+- No rule-compliance history: write no `Next:` line. `superpowers-remind.cjs` writes the first events on the next `git commit` attempt.
+- Never put the archive move on a `Next:` line. The move changes `.claude/rules/`, and that needs the operator's approval.

@@ -22,9 +22,37 @@ const MAX_STDIN = 1024 * 1024; // 1MB limit
 let _cachedSessionId = null;
 let _cachedCwd = null;
 
+// Oversized input (wave 3, upstream lane 301). When the reader drops stdin past
+// maxSize the event is cut and its fields are unknown. It used to resolve {},
+// which a deny gate read as "no tool" and allowed. It now resolves an object
+// that still has no tool_name and no enumerable key, so a caller that does not
+// check behaves exactly as it did for {}, but that carries a non-enumerable
+// `hook_input_oversized: true` (and `hook_input_chars`, the characters read).
+// A deny gate calls isOversizedInput() and denies.
+const OVERSIZED_KEY = 'hook_input_oversized';
+
+function oversizedInput(chars) {
+  const input = {};
+  Object.defineProperty(input, OVERSIZED_KEY, { value: true });
+  Object.defineProperty(input, 'hook_input_chars', { value: chars });
+  return input;
+}
+
+/**
+ * True when readStdinJson had to drop part of stdin: the event is cut, so a
+ * deny gate must deny it rather than read it as an empty event.
+ * @param {*} input - what readStdinJson resolved
+ * @returns {boolean}
+ */
+function isOversizedInput(input) {
+  return !!input && typeof input === 'object' && input[OVERSIZED_KEY] === true;
+}
+
 /**
  * Read and parse JSON from stdin with a configurable timeout.
  * Resolves to {} on timeout, error, or malformed input — hooks never crash.
+ * When stdin passes maxSize it resolves the oversized object instead (see
+ * isOversizedInput): no tool_name, like {}, but marked.
  *
  * @param {object} [options]
  * @param {number} [options.timeoutMs=5000] - Milliseconds before timeout resolves
@@ -37,6 +65,9 @@ function readStdinJson(options = {}) {
   return new Promise((resolve) => {
     let data = '';
     let settled = false;
+    let dropped = false; // buffering any more input would cross maxSize
+    let bytes = 0;
+    let seen = 0; // characters received, kept or not
 
     const timer = setTimeout(() => {
       if (!settled) {
@@ -45,6 +76,10 @@ function readStdinJson(options = {}) {
         process.stdin.removeAllListeners('end');
         process.stdin.removeAllListeners('error');
         if (process.stdin.unref) process.stdin.unref();
+        if (dropped) {
+          resolve(oversizedInput(seen));
+          return;
+        }
         try {
           const parsed = data.trim() ? JSON.parse(data) : {};
           if (parsed.session_id) _cachedSessionId = parsed.session_id;
@@ -59,8 +94,12 @@ function readStdinJson(options = {}) {
     process.stdin.setEncoding('utf8');
 
     process.stdin.on('data', chunk => {
-      if (data.length < maxSize) {
+      seen += chunk.length;
+      bytes += Buffer.byteLength(chunk, 'utf8');
+      if (bytes <= maxSize) {
         data += chunk;
+      } else {
+        dropped = true;
       }
     });
 
@@ -68,6 +107,10 @@ function readStdinJson(options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (dropped) {
+        resolve(oversizedInput(seen));
+        return;
+      }
       try {
         const parsed = data.trim() ? JSON.parse(data) : {};
         if (parsed.session_id) _cachedSessionId = parsed.session_id;
@@ -82,7 +125,7 @@ function readStdinJson(options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({});
+      resolve(dropped ? oversizedInput(seen) : {});
     });
   });
 }
@@ -702,6 +745,7 @@ process.on('exit', () => {
 
 module.exports = {
   readStdinJson,
+  isOversizedInput,
   parseToolInput,
   sessionHasRealTranscript,
   enforceTimeout,

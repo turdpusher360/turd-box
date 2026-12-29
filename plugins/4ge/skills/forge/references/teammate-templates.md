@@ -35,6 +35,7 @@ Do NOT edit files outside this scope. If you need changes outside your scope, us
 ## Context Budget
 - Only read files within your assigned scope
 - Use Glob/Grep to locate files before reading
+- Do not call the advisor tool.
 - Maximum 3 file reads before starting implementation
 - Compact at 65% context usage (or per-task override)
 - Write output to _runs/ BEFORE sending summary to lead
@@ -65,6 +66,7 @@ If BLOCKED, include the exact error message.
 ## Search Budget
 - Web searches: {max_searches} (default 5-8)
 - Memory searches: {max_memory} (default 3)
+- Do not call the advisor tool.
 
 ## Output
 Write findings to _runs/{date}/research-{topic}.md
@@ -87,6 +89,7 @@ Report coverage gaps: searches skipped, unavailable sources, stale evidence, pro
 {files_or_pr_description}
 
 ## Checklist
+- Do not call the advisor tool.
 {review_checklist}
 
 ## Severity Levels

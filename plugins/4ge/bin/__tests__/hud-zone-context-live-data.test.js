@@ -35,6 +35,20 @@ describe('hud-zone-context live-data rendering', () => {
     expect(text).not.toContain('%  '); // no rate percent bar
   });
 
+  it('renders rate: -- (no fake 0%) when the 5h window is absent', () => {
+    const state = {
+      session: {
+        model: 'claude-opus-5-5',
+        contextPct: 8,
+        contextLabel: '',
+        rateLimits: { fiveHour: null, sevenDay: 6, fiveHourResetsAt: null, sevenDayResetsAt: null },
+      },
+    };
+    const text = stripAnsi(renderContextZone(state, fakePalette())[0]);
+    expect(text).toContain('rate: --');
+    expect(text).not.toContain('rate: 0%');
+  });
+
   it('renders rate bar when rateLimits is an object', () => {
     const state = {
       session: {

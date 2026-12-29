@@ -22,7 +22,7 @@ Artifacts live on disk. Context is disposable after the artifact is written:
 - **Brainstorming (Phase 2):** decisions go to spec
 - **Spec writing (Phase 3):** spec lives on disk
 - **Planning (Phase 4):** plan lives on disk
-- **Shipping (Phase 7):** update TASKING.md, memory, HANDOFF.md
+- **Shipping (Phase 7):** update TASKING.md, memory, `_runs/HANDOFF-S{N}.md`
 
 ### The Heuristic
 
@@ -71,6 +71,6 @@ Whether intra-session (compact) or cross-session (park), every handoff writes to
 
 1. **TASKING.md** — current forge progress (human-readable)
 2. **memory_store** — session summary with key decisions (searchable across sessions)
-3. **HANDOFF.md** — context for the next session (machine-readable quick start)
+3. **`_runs/HANDOFF-S{N}.md`** — the per-session handoff, N being the active frame (`docs/agent-reference/forge-operation-reference.md#git-lifecycle-and-continuity`): context for the next session (machine-readable quick start). The root `HANDOFF.md` is not this file.
 
 This ensures any future session (or human) can reconstruct forge state regardless of which persistence layer they check first.

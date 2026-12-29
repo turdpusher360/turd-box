@@ -113,6 +113,11 @@ beforeEach(() => {
   env.COLORTERM = 'truecolor';
   env.CLAUDE_PROJECT_DIR = root;
   env.HOME = home;
+  // Each render's child loads the palette theme from FORGE_HUD_THEME_FILE. A
+  // file that does not exist under this test's root keeps every render on the
+  // default theme, whatever another test writes to plugins/4ge/.data/theme.json
+  // meanwhile (BL-1031: two renders in one test came out forge and nord).
+  env.FORGE_HUD_THEME_FILE = path.join(root, 'theme.json');
   env.COMPANION_STATE_PATH = path.join(stateDir, '.companion-state.json');
 });
 

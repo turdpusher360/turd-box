@@ -148,6 +148,44 @@ describe('applySessionIsolation — ownership flags', () => {
   });
 });
 
+// PR #566 review P2-1: hud-reactive stamps hud-last-anomaly.json with the writing
+// session; the reader must honor the stamp (one file per project, many sessions).
+describe('applySessionIsolation — anomaly slice', () => {
+  function writeAnomaly(extra = {}) {
+    writeJson('hud-last-anomaly.json', {
+      updatedAt: new Date().toISOString(),
+      type: 'stale-dirty-work',
+      severity: 'signal',
+      reason: '3 dirty files',
+      ...extra,
+    });
+  }
+
+  it('drops another session\'s stamped anomaly', () => {
+    writeTrio({ owner: LIVE });
+    writeAnomaly({ sessionId: FOREIGN });
+    const raw = loadMerged({ session_id: LIVE, model: { id: 'claude-opus-4-8[1m]' } });
+    expect(raw.anomaly).toBeNull();
+  });
+
+  it('keeps its own stamped anomaly and an unstamped one', () => {
+    writeTrio({ owner: LIVE });
+    writeAnomaly({ sessionId: LIVE });
+    expect(loadMerged({ session_id: LIVE }).anomaly).toMatchObject({ type: 'stale-dirty-work', sessionId: LIVE });
+    writeAnomaly();
+    const unstamped = loadMerged({ session_id: LIVE }).anomaly;
+    expect(unstamped).toMatchObject({ type: 'stale-dirty-work' });
+    expect(unstamped).not.toHaveProperty('sessionId');
+  });
+
+  it('keeps a stamped anomaly when there is no live session id (ownership undecidable)', () => {
+    writeAnomaly({ sessionId: FOREIGN });
+    const raw = loadHudData({ stateDir, cwd: root });
+    applySessionIsolation(raw, { stateDir, liveSessionId: undefined });
+    expect(raw.anomaly).toMatchObject({ sessionId: FOREIGN });
+  });
+});
+
 describe('applySessionIsolation — own rig active_sessions filter', () => {
   it('drops active_sessions but keeps other issues (multi-instance is normal)', () => {
     writeTrio({ owner: LIVE });

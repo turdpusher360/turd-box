@@ -1,9 +1,9 @@
 'use strict';
 
-const ts = require('typescript');
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const { loadTypeScript, capabilityResult, typescriptInfo, exitCodeFor } = require('./typescript-loader.cjs');
 
 /**
  * Analyze a single file using the TypeScript compiler API.
@@ -11,9 +11,13 @@ const Module = require('node:module');
  * @param {Object} [opts] - Options
  * @param {string} [opts.check] - Filter: 'signatures' | 'imports' | 'unreachable' | 'all'
  * @param {string[]} [opts.fileSet] - Full file set for dead export detection
- * @returns {Object} Analysis result
+ * @param {string} [opts.projectDir] - Project whose TypeScript is used (default: cwd)
+ * @returns {Object} Analysis result, or a structured unavailable/error result
  */
 function analyzeFile(filePath, opts = {}) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
+  const ts = loaded.ts;
   const check = opts.check || 'all';
   let source;
 
@@ -311,8 +315,19 @@ function analyzeFile(filePath, opts = {}) {
  * @returns {Object} Multi-file analysis result
  */
 function analyze(filePaths, opts = {}) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
   const files = filePaths.map((fp) => analyzeFile(fp, { ...opts, fileSet: filePaths }));
-  return { files };
+  const failed = files.filter((f) => f && f.error);
+  if (failed.length > 0) {
+    return {
+      status: 'error',
+      reason: `${failed.length} of ${files.length} file(s) could not be read; per-file results are partial`,
+      typescript: typescriptInfo(loaded),
+      files,
+    };
+  }
+  return { status: 'ok', typescript: typescriptInfo(loaded), files };
 }
 
 // CLI entry point
@@ -324,18 +339,31 @@ if (require.main === module) {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--check' && args[i + 1]) {
       opts.check = args[++i];
+    } else if (args[i] === '--project') {
+      if (!args[i + 1] || args[i + 1].startsWith('--')) {
+        process.stderr.write('--project requires a directory\nUsage: node ast-analyzer.cjs <file> [<file>...] [--check signatures|unreachable|imports|all] [--project <dir>]\n');
+        process.exit(1);
+      }
+      opts.projectDir = path.resolve(args[++i]);
     } else {
       filePaths.push(path.resolve(args[i]));
     }
   }
 
   if (filePaths.length === 0) {
-    process.stderr.write('Usage: node ast-analyzer.cjs <file> [<file>...] [--check signatures|unreachable|imports|all]\n');
+    process.stderr.write('Usage: node ast-analyzer.cjs <file> [<file>...] [--check signatures|unreachable|imports|all] [--project <dir>]\n');
     process.exit(1);
   }
 
-  const result = analyze(filePaths, opts);
+  let result;
+  try {
+    result = analyze(filePaths, opts);
+  } catch (err) {
+    process.stderr.write(`${err.stack || err.message}\n`);
+    result = { status: 'error', reason: `ast-analyzer failed: ${err.message}` };
+  }
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  process.exitCode = exitCodeFor(result);
 }
 
 module.exports = { analyzeFile, analyze };

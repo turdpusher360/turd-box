@@ -1,4 +1,4 @@
-FROM node:22-alpine@sha256:968df39aedcea65eeb078fb336ed7191baf48f972b4479711397108be0966920
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 
 # git: extract the PR diff. bash: entrypoint.sh uses bash arrays. node ships in the base image.
 # No gh CLI — PR review comments are posted via the GitHub REST API (fetch) in lib/github-client.js.

@@ -15,12 +15,12 @@ inputs:
   model:
     description: "Base model for Sonnet-tier passes."
     required: false
-    default: "claude-sonnet-5"
+    default: "claude-sonnet-5-5"
 
   opus_model:
-    description: "Model for Opus-tier passes. Default: claude-opus-4-8. Use claude-opus-4-7 for pinned-stability."
+    description: "Model for Opus-tier passes. Default: claude-opus-5-5. Use claude-opus-4-8 or claude-opus-4-7 for pinned-stability."
     required: false
-    default: "claude-opus-4-8"
+    default: "claude-opus-5-5"
 
   passes:
     description: |

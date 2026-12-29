@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "description": "Plugins that may be enabled (value true) in ~/.claude/settings.json enabledPlugins on this rig. scripts/checks/enabled-plugins-allowlist.cjs fails on any enabled plugin not listed here, so a Desktop sync or a stray /plugin install cannot grow the skill list past its budget unnoticed (CC 2.1.309 trims skill descriptions over budget). Entries set to false in the settings file are explicit disables and are not checked. Evidence for the list: _runs/skill-invocations.jsonl, 30 days to 2026-10-23: 4ge 68, bundled skills 30, nothing from any official or @synced plugin. Spec DOC-OPS-081 section 7.",
+  "allowed": [
+    "4ge@turd-box",
+    "typescript-lsp@claude-plugins-official",
+    "claude-hud@claude-hud",
+    "context7@claude-plugins-official",
+    "playwright@claude-plugins-official"
+  ],
+  "updated": "2026-10-23",
+  "set_by": "S752.lead-79dcd6aa.3 (operator full-authority grant)"
+}

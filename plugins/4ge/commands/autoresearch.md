@@ -22,3 +22,11 @@ Parse $ARGUMENTS:
 Report the result as a table (domain, metric, threshold and direction, status) and name each domain that is not at threshold.
 
 The harness still carries the old experiment phases (`measure`, `plan`, `remeasure`, `deep`, `commit`, `revert`, `abort`, `unlock`) and the V1 `--baseline` / `--hypothesis` loop. They are retired from this command, and their code leaves the harness in a later phase of the measurement-plane redesign. Do not run them from here. `heal` is retired too.
+
+## Next steps
+
+After the table, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. Never end with a sign-off picker, and never ask the operator to approve the measures.
+
+- A domain is not at threshold: write `Next: /4ge:fix <domain>: <metric> against <threshold>` for each one. An ordinary session fixes it.
+- A domain shows `NOT_STARTED`, or its last run is old: write `Next: /4ge:autoresearch scan`. The scan takes several minutes and calls `npm audit` over the network.
+- After a fix to one domain: write `Next: /4ge:autoresearch <domain>`. It measures that domain again and writes nothing.

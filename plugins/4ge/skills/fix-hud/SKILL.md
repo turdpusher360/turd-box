@@ -18,7 +18,7 @@ Dispatch on `sonnet-execute` for HUD engine work: zones, expressions, palette, s
 ## Workflow
 
 1. `memory_search` for HUD engine context
-2. Vocabulary doc is pre-loaded via CONTEXT_MAP injection (only when dispatched as sonnet-execute; otherwise Read the doc first)
+2. Read the vocabulary doc before the first edit; nothing pre-loads it (the SubagentStart CONTEXT_MAP has been empty since DFE ADV-12, 2026-10-24), and the Phase B ref-doc-gate denies an edit made before that Read, naming the missing doc
 3. Glob/Grep for affected zone files in `plugins/4ge/bin/hud-*.cjs`
 4. Implement following pipeline and zone patterns from vocabulary doc
 5. Test: `npx vitest run plugins/4ge/bin/__tests__/` -- tests green

@@ -1,9 +1,9 @@
 // lib/dfe/complexity-scorer.cjs
 'use strict';
 
-const ts = require('typescript');
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadTypeScript, capabilityResult, typescriptInfo, exitCodeFor } = require('./typescript-loader.cjs');
 
 const DEFAULT_THRESHOLDS = {
   complex: 10,
@@ -16,9 +16,14 @@ const DEFAULT_THRESHOLDS = {
  * Compute cyclomatic complexity and nesting depth for all functions in a file.
  * @param {string} filePath - Absolute file path
  * @param {Object} [thresholds] - Custom thresholds
- * @returns {Object} File scoring result
+ * @param {Object} [opts] - Options
+ * @param {string} [opts.projectDir] - Project whose TypeScript is used (default: cwd)
+ * @returns {Object} File scoring result, or a structured unavailable/error result
  */
-function scoreFile(filePath, thresholds = {}) {
+function scoreFile(filePath, thresholds = {}, opts = {}) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
+  const ts = loaded.ts;
   const t = { ...DEFAULT_THRESHOLDS, ...thresholds };
   let source;
 
@@ -157,11 +162,23 @@ function scoreFile(filePath, thresholds = {}) {
  * Score multiple files.
  * @param {string[]} filePaths
  * @param {Object} [thresholds]
+ * @param {Object} [opts] - Options ({ projectDir })
  * @returns {Object}
  */
-function score(filePaths, thresholds = {}) {
-  const files = filePaths.map((fp) => scoreFile(fp, thresholds));
-  return { files };
+function score(filePaths, thresholds = {}, opts = {}) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
+  const files = filePaths.map((fp) => scoreFile(fp, thresholds, opts));
+  const failed = files.filter((f) => f && f.error);
+  if (failed.length > 0) {
+    return {
+      status: 'error',
+      reason: `${failed.length} of ${files.length} file(s) could not be read; per-file results are partial`,
+      typescript: typescriptInfo(loaded),
+      files,
+    };
+  }
+  return { status: 'ok', typescript: typescriptInfo(loaded), files };
 }
 
 // CLI entry point
@@ -169,22 +186,36 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   const filePaths = [];
   let thresholds = {};
+  const opts = {};
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--thresholds' && args[i + 1]) {
       try { thresholds = JSON.parse(args[++i]); } catch { /* ignore */ }
+    } else if (args[i] === '--project') {
+      if (!args[i + 1] || args[i + 1].startsWith('--')) {
+        process.stderr.write('--project requires a directory\nUsage: node complexity-scorer.cjs <file> [<file>...] [--thresholds <json>] [--project <dir>]\n');
+        process.exit(1);
+      }
+      opts.projectDir = path.resolve(args[++i]);
     } else {
       filePaths.push(path.resolve(args[i]));
     }
   }
 
   if (filePaths.length === 0) {
-    process.stderr.write('Usage: node complexity-scorer.cjs <file> [<file>...] [--thresholds <json>]\n');
+    process.stderr.write('Usage: node complexity-scorer.cjs <file> [<file>...] [--thresholds <json>] [--project <dir>]\n');
     process.exit(1);
   }
 
-  const result = score(filePaths, thresholds);
+  let result;
+  try {
+    result = score(filePaths, thresholds, opts);
+  } catch (err) {
+    process.stderr.write(`${err.stack || err.message}\n`);
+    result = { status: 'error', reason: `complexity-scorer failed: ${err.message}` };
+  }
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  process.exitCode = exitCodeFor(result);
 }
 
 module.exports = { scoreFile, score, DEFAULT_THRESHOLDS };

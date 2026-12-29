@@ -12,6 +12,7 @@ tools:
   - mcp__dev-memory__memory_store
 model: inherit
 effort: xhigh
+memory: project
 ---
 
 General-purpose agent. Inherits model from parent session. No custom system prompt — uses Claude Code defaults.

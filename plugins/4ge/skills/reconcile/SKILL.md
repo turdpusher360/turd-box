@@ -1,6 +1,6 @@
 ---
 name: reconcile
-description: "Fold handoffs since the last reconcile into BACKLOG.md — re-surface gold mines, flag drift, archive stale _runs/, regenerate INDEX.md. Anti-rot SSOT step."
+description: "Fold handoffs since the last reconcile into BACKLOG.md — re-surface gold mines, flag drift, archive stale _runs/, regenerate INDEX.md. Stops and writes nothing when BACKLOG.md is a frozen snapshot, unless the repo lists live sources (.4ge/reconcile-sources.json): then it runs a read-only digest and writes proposals only. Anti-rot SSOT step."
 tools: Bash, Read, Glob, Grep, Edit, Write
 disable-model-invocation: true
 ---
@@ -43,6 +43,8 @@ MARKER_FORMS='Last-reconciled:[[:space:]]*S[0-9]+|reconciled as of S[0-9]+|Recon
 grep -m1 -iE "$MARKER_FORMS" "$REPO/BACKLOG.md" 2>/dev/null
 # Frozen snapshot? Only the marker line counts (see Step 4)
 grep -m1 -iE "$MARKER_FORMS" "$REPO/BACKLOG.md" 2>/dev/null | grep -qF 'Frozen snapshot, not the live backlog' && echo "FROZEN: stop (Step 4)"
+# Live sources listed? A frozen BACKLOG.md with a source list takes the live charter (Step 2L)
+[ -f "$REPO/.4ge/reconcile-sources.json" ] && echo "LIVE SOURCES: .4ge/reconcile-sources.json"
 # Latest handoff session number
 ls "$REPO/_runs/HANDOFF-S"*.md 2>/dev/null | sed -E 's/.*HANDOFF-S([0-9]+).*/\1/' | sort -n | tail -1
 # Decision-log presence (precondition for the drift check)
@@ -50,7 +52,9 @@ ls "$REPO/_runs/.decisions.jsonl" 2>/dev/null || echo "MISSING .decisions.jsonl 
 ```
 
 If that prints `FROZEN`, stop here: `BACKLOG.md` declares itself frozen (Step 4). Do not
-dispatch the fold.
+dispatch the fold. The one exception: when it prints both `FROZEN` and `LIVE SOURCES`, the
+repo keeps its current work in the sources that file lists, so skip Steps 2 to 4 and run the
+live charter (Step 2L) instead. `LIVE SOURCES` without `FROZEN` changes nothing: run the fold.
 
 If `BACKLOG.md` does not exist, this is a **first reconcile**: seed it from
 `_runs/dragnet/<repo>-backlog.md` if present, else create the empty fixed structure
@@ -59,6 +63,65 @@ If `BACKLOG.md` does not exist, this is a **first reconcile**: seed it from
 If `_runs/.decisions.jsonl` is missing, note it and proceed — the drift check runs in
 degraded mode (it can still detect displaced openers from handoffs, just not match them to
 decision entries). Recommend seeding the decision log as a follow-up.
+
+## Step 2L — Live charter (frozen `BACKLOG.md` with a source list)
+
+`.4ge/reconcile-sources.json` names the sources that hold current work (the census ledger,
+`TASKING.md`, `OPERATOR-QUEUE.md`, the decisions log and the commits on one ref). The live
+charter reads them, proposes changes, and changes nothing by itself. `BACKLOG.md` stays as it
+is, and Step 3 (archive and INDEX) does not run on the live charter.
+
+**1. Run the digest.** It is read-only: it writes only `_runs/reconcile/S<N>/digest.json` and
+`digest.md` (N is the frame, the highest `sn` in the decisions log), and every missing source
+stops it with `SOURCE MISSING` before it writes anything.
+
+```bash
+DIGEST="${CLAUDE_PLUGIN_ROOT}/vendor/lib/os/services/reconcile-digest.cjs"
+[ -f "$DIGEST" ] || DIGEST="$REPO/lib/os/services/reconcile-digest.cjs"
+if [ -f "$DIGEST" ]; then node "$DIGEST" --root "$REPO"; else echo "LIVE NOT AVAILABLE: no reconcile-digest.cjs in the plugin or the repo"; fi
+```
+
+If it prints `LIVE NOT AVAILABLE`, the frozen stop stands: report it and stop. If it exits
+non-zero (`SOURCE MISSING`, `FRAME UNKNOWN`, `BAD CONFIG`), report its error lines and stop.
+Otherwise read `digest.md`; `digest.json` holds the full candidate list.
+
+**2. Dispatch one fold agent** (`subagent_type: opus-audit`, `model: opus`) with the path of
+the digest folder. Its charter:
+
+- Check every digest finding against its evidence: `git show` each cited commit, read each
+  cited ledger row and decisions row. A finding the evidence does not carry is dropped, with
+  one line saying why.
+- Write exactly four files:
+  - `_runs/reconcile-S<N>.md`: the reconcile report (what was checked, each kept finding with
+    its evidence, a summary of the proposals). It opens the next reconcile window.
+  - `_runs/reconcile/S<N>/tasking-proposals.md`: proposed `TASKING.md` changes (rows past the
+    cap, rows that cite closed ledger rows, a dormant sprint section). Rotation itself is the
+    rotator's job at `/signoff`.
+  - `_runs/reconcile/S<N>/queue-proposals.md`: queue items a later operator decision may
+    answer, each with the decisions row. Closing a queue item is the operator's call.
+  - `_runs/reconcile/S<N>/ledger-proposals.json`: a JSON array of
+    `{ "id": "BL-…", "set": { … }, "note_add": "…", "reason": "…" }`, one per proposed ledger
+    edit, each `id` a candidate in `digest.json`. `{TS}` in a value is filled by ledger-apply.
+    A P0, P1 or P2 row closes only with `Check: <name>` or `No check, because <reason>` in
+    `close_reason`; propose the name, or leave the row open.
+- It writes nothing else: no ledger, `TASKING.md`, `OPERATOR-QUEUE.md` or `BACKLOG.md` edit,
+  no git command that writes, no memory store.
+
+**3. The lead applies ledger proposals through `ledger-apply.cjs` only.** Read
+`ledger-proposals.json` and drop any proposal you do not accept. Take the ledger path and the
+apply folder from `digest.json` (`ledger.path`, `ledger_apply_dir`), and pick the next unused
+`spec<M>.json` number in that folder. Then build the spec, run the dry step, read its drafts,
+and only then write:
+
+```bash
+node "$DIGEST" spec --root "$REPO" --digest "_runs/reconcile/S<N>/digest.json" --proposals "_runs/reconcile/S<N>/ledger-proposals.json" --out "<ledger_apply_dir>/spec<M>.json"
+node "$REPO/scripts/ledger-apply.cjs" dry --ledger "<ledger path>" --spec "<ledger_apply_dir>/spec<M>.json"
+node "$REPO/scripts/ledger-apply.cjs" write --ledger "<ledger path>" --spec "<ledger_apply_dir>/spec<M>.json"
+```
+
+The `spec` command refuses a ledger that changed after the digest (`STALE DIGEST`): run the
+digest again. A repo without `scripts/ledger-apply.cjs` stops after the proposals; report them.
+Take the TASKING and queue proposals to the operator. Then run Step 5 with the live counts.
 
 ## Step 2 — Dispatch the opus-audit fold agent
 
@@ -153,7 +216,7 @@ REPO="${1:-$(pwd)}"
 
 ## Step 4 — Fixed `BACKLOG.md` structure (what the fold agent writes)
 
-```
+```markdown
 # <repo> BACKLOG — reconciled as of S<N> (<HEAD sha>)
 ## OPEN            (id | item | priority | birthed-in | evidence file:line)
 ## GOLD MINES      (dormant built/spec'd value — never-actioned, with proof + re-ranked each cycle)
@@ -185,9 +248,9 @@ in `BACKLOG.md`.
 
 ---
 
-## Anti-scope-creep (from the SOP)
+## Anti-scope-creep
 
 This skill does NOT replace handoffs, `TASKING.md`, dev-memory, or `.decisions.jsonl` — it
 **folds** them. It adds no database, MCP server, or external tracker. The drift check is
-advisory and never blocks. Per-repo `BACKLOG.md` + the SBD MEMORY.md "Current Work" index is
-the cross-repo roll-up — do NOT centralize into one monolith.
+advisory and never blocks. Per-repo `BACKLOG.md` plus a project memory index is the
+cross-repo roll-up — do NOT centralize into one monolith.

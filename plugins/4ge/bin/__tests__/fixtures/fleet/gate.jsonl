@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2026-11-26T06:53:00Z","message":{"model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"toolu_gate","name":"SendMessage","input":{"to":"lead-S791","summary":"not printed","message":"GATE SECRET-FIXTURE-VALUE"}}]}}
+{"type":"assistant","timestamp":"2026-11-26T06:59:40Z","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"SECRET-FIXTURE-VALUE"}]}}

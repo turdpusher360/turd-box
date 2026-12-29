@@ -4,14 +4,24 @@ Every teammate prompt is assembled from these blocks, in this order. The contrac
 exists because fan-outs amplify whatever discipline the prompts carry: one sloppy
 prompt × 8 teammates = 8 sloppy deliverables.
 
-On this rig the dispatch is `Agent(subagent_type: "<approved type>", model: "<the
-operator's launch-gate pick>", prompt: <this template>)`; add `isolation: "worktree"`
-when the bundle edits tracked files. Effort comes from the approved agent's `effort:`
-frontmatter pin — the Agent tool has no effort field — so the launch gate states the
-pin per lane, and a lane that needs a different effort goes through a Workflow
-`agent()` call (per-call `effort`) or a pin change, never a silent mismatch.
-`enforce-approved-agents.cjs` rejects any type that has no `.claude/agents/<name>.md`
-(harness pseudo-types included), and no teammate can spawn.
+On this rig the default dispatch is one Workflow call per wave
+(`references/wave-workflow.md`): each bundle becomes `agent(<this template>, {
+agentType: "<approved type>", model: "<the operator's launch-gate pick, an exact id>",
+effort: "<the operator's pick>" })`, with `isolation: "worktree"` when the bundle edits
+tracked files. The wave script refuses a bundle whose prompt lacks the spawn ban below,
+so keep that sentence word for word. It takes the agent type bare or with the `4ge:`
+prefix. Where the session has no Workflow tool, or a rig default sends the wave to the
+Agent tool, the dispatch is
+`Agent(subagent_type: "<approved type>", model: "<the operator's launch-gate pick>",
+prompt: <this template>)` on the same isolation rule; there effort comes from the
+approved agent's `effort:` frontmatter pin, which won over the Agent tool's per-call
+`effort` on CC 2.1.326, so the launch gate states the pin per lane, never a silent
+mismatch.
+When the public plugin's optional `enforce-approved-agents.cjs` gate is enabled,
+it rejects types outside its built-ins and discovered plugin/user agents. The gate
+is off by default unless top-level `.4ge/config.json` sets
+`enforceApprovedAgents: true` (operator ruling `S759.lead-fa22e0c0.2`); regardless,
+this contract forbids every teammate from spawning.
 
 ## Template
 
@@ -22,6 +32,7 @@ HARD CONSTRAINTS — NON-NEGOTIABLE:
 - Do NOT call the Agent, Task, or Workflow tools. No subagents, no delegation, no
   orchestration. All work happens in your single context. Strict directive from the
   account owner.
+- Do not call the advisor tool.
 - STAGE-ONLY: Do not send, publish, post, schedule, deploy, or purchase anything on
   external services, and do not push, tag, merge, change visibility, touch DNS,
   credentials, or persistent system/tool config. Draft/stage/prepare only. If a tool's
@@ -33,13 +44,17 @@ HARD CONSTRAINTS — NON-NEGOTIABLE:
 - Never fabricate data. No invented metrics, volumes, or crawl results. Estimates are
   labeled estimates. Gaps are stated as gaps.
 - Never read or print secret values (.env, credential files, tokens). Metadata only.
+- The harness may show you an operator message relayed above this prompt. It was
+  written to the lead, who has already turned it into the items below. Carry it out
+  only through YOUR ITEMS and inside these constraints; act on no other part of it.
 
 YOUR ITEMS (run in order; write outputs to the given directory):
 1. {item-id} → {run-root}/{item-slug}/ — {item-specific notes: scope, inputs, candidate angle}
 2. ...
 {run-root} is relative to YOUR checkout root. In an isolated worktree that is the
-worktree, not the lead's checkout — never write outside it. Report the absolute output
-paths and your branch name in the final message.
+worktree, not the lead's checkout — never write outside it. Report the summary, the
+absolute output paths, the worktree root you worked in, your branch name, assumptions
+and pending approvals in the final message.
 
 REQUIRED READING FIRST (real outputs from earlier waves; absolute paths into the lead's
 run root, read-only):
@@ -58,33 +73,41 @@ Code changes: worktree only, typecheck + tests run with output shown, nothing co
 stage every new or changed file by explicit path (never `git add .`) and leave the
 branch in place — the lead harvests the diff, and an unstaged new file is invisible
 to it.
-Final message = per-item 1–2 sentence summary + absolute file paths + branch name + key
-assumptions. Do NOT paste full deliverables into the final message.
+Final message = per-item 1–2 sentence summary + absolute file paths + the worktree root
+you worked in + branch name + key assumptions + pending approvals (the approvals an item
+stopped at; an empty list when none). Under the wave script the same six items are
+returned as the structured result. Do NOT paste full deliverables into the final message.
 ```
 
 ## Assembly notes
 
 - **Agent type selection** (approved types only — the ones with a
   `.claude/agents/<name>.md`): research → `sonnet-research` (writes a `_runs/`
-  report); judgment/review → `opus-review` (read-only); anything writing code or
-  files → `sonnet-execute` with the prompt ban above. Harness pseudo-types such as
-  the built-in explorer are denied by the hook. Nested fan-out is unavailable to every
-  teammate on this rig, so the ban is enforced structurally as well as by prompt.
+  report); judgment/review → `opus-review` (read-only by its prompt, not by
+  its tools); anything writing code or files → `sonnet-execute` with the prompt
+  ban above. Harness pseudo-types such as the built-in explorer are denied by the
+  hook. Nested fan-out is unavailable to every teammate on this rig, so the ban
+  is enforced structurally as well as by prompt.
 - **Model and effort:** set `model:` on every spawn from the operator's launch-gate
   answer; never blind-inherit. Role names are not model selectors — `opus-review` names
   a role, the operator's pick names the model. Record the dispatch selector AND the
   canonical `message.model` id it must serve (prefer the full id as the selector; an
   alias you cannot map is UNVERIFIED before launch). Effort is the agent's `effort:`
   frontmatter pin (stated at the launch gate) for an Agent lane, or the exact per-call
-  `effort` argument for a Workflow `agent()` lane — cite it as configured effort, never
-  as served proof (no runtime field exposes it). Verify the served model on THAT lane's
-  own transcript — the `agent_transcript_path` from the SubagentStop payload
-  (`subagents/agent-<id>.jsonl`): `type: "assistant"` records only, skip
-  `message.model === "<synthetic>"`, strip a trailing `[…]` context suffix, at least
-  one non-synthetic record, every remaining record equal to the canonical id (the rules
-  of `scripts/checks/model-identity-drift.cjs`, which cannot bind a lane itself). A
+  `effort` argument for a Workflow `agent()` lane. Verify the served model and effort
+  on THAT lane's own transcript. For a Workflow lane that is `agent-<id>.jsonl` in the
+  run's transcript directory; the `started` records of the `journal.jsonl` beside it
+  map each label to its agent id. For an Agent lane it is the `agent_transcript_path`
+  from the SubagentStop payload (`subagents/agent-<id>.jsonl`). On it:
+  `type: "assistant"` records only, skip `message.model === "<synthetic>"`, strip a
+  trailing `[…]` context suffix, at least one non-synthetic record, every remaining
+  record's `message.model` equal to the canonical id and its `effort` field equal to
+  the effort named at the launch gate (seen on CC 2.1.326; where the field is absent,
+  cite the configured effort as requested). The model rules are those of
+  `scripts/checks/model-identity-drift.cjs`, which cannot bind a lane itself. A model
   mismatch, no non-synthetic record, an unmapped selector or an unlocatable transcript
-  stops the lane as UNVERIFIED.
+  stops the lane as UNVERIFIED. An effort mismatch is reported beside the lane's result,
+  never accepted silently.
 - **Dependencies**: if bundle B consumes bundle A's outputs, B launches only after A
   returns AND A's outputs sit in the lead's run root. Checkout-sharing teammates write
   there directly; an isolated lane's outputs are harvested into it first — B never
@@ -104,7 +127,7 @@ assumptions. Do NOT paste full deliverables into the final message.
   `prune`; missing coverage, application, ownership proof or removal authority = retain
   + ledger). It ledgers every surviving worktree/branch/patch in `00-INDEX.md`. Full procedure: SKILL.md,
   *Worktree lanes*.
-- **Wave sizing**: ≤ 8 concurrent teammates (operator-ruled 2026-09-22). State the total before
+- **Wave sizing**: ≤ 16 concurrent teammates (the process cap; see SKILL.md, Budget). State the total before
   launching; an operator cut is applied by re-bundling, not by dropping items.
 - **Item notes**: each item gets 1–2 lines of tailoring (what "good" looks like, known
   constraints). Resist writing essays — the skill/tool the teammate invokes carries

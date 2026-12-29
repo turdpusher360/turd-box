@@ -409,8 +409,11 @@ const BOOT_SEQUENCE = [
  * Start boot animation. Called by SessionStart hook.
  * Writes initial boot state with frame index 0 and target frame.
  * @param {number} targetFrame - index into BOOT_SEQUENCE (0-8)
+ * @param {object} [opts]
+ *   {string} [sessionId] - the booting session; only its message slot is cleared.
+ *     Without one, only the unscoped slot is cleared.
  */
-function startBoot(targetFrame) {
+function startBoot(targetFrame, opts) {
   const state = loadState();
   state.bootActive = true;
   state.bootFrame = 0;
@@ -418,7 +421,7 @@ function startBoot(targetFrame) {
   state.bootStartedAt = Date.now();
   state.stateKey = 'boot';
   state.changedAt = Date.now();
-  state.message = null;
+  setSlot(state, sessionKey(opts && opts.sessionId), null, Date.now());
   saveState(state);
 }
 
@@ -461,6 +464,56 @@ function minDwellForTier(tier) {
   return Math.max(0, cfg.minDwellFlashMs || 0);
 }
 
+// ── Per-session message slots ──
+//
+// A message raised by session X shows only on X's statusline. Each session's
+// message lives in state.sessionMessages[<id>], and tier, dwell and cooldown
+// apply per slot, so one session's bubble never blocks or wipes another's.
+// The unscoped state.message slot stays for callers that pass no session id
+// (the .claude os-boot path, plugin-cache hooks older than this change) and
+// shows on every session, the rule hud-data-loader applySessionIsolation
+// already applies to unstamped meta.
+const MAX_SESSION_SLOTS = 64;
+
+// Session ids are UUIDs; anything else is cut to [A-Za-z0-9-] so a key can
+// never be __proto__ or carry path characters. Empty means unscoped.
+function sessionKey(sessionId) {
+  if (typeof sessionId !== 'string') return '';
+  return sessionId.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+}
+
+function isLive(msg, now) {
+  return !!(msg && msg.text) && now - (msg.at || 0) <= (msg.ttl || 15000);
+}
+
+function getSlot(state, key) {
+  if (!key) return state.message || null;
+  const slots = state.sessionMessages;
+  if (!slots || typeof slots !== 'object' || !Object.prototype.hasOwnProperty.call(slots, key)) return null;
+  return slots[key] || null;
+}
+
+// Writes (or clears, msg = null) one slot. A scoped write also drops expired
+// slots and keeps the newest MAX_SESSION_SLOTS, so the shared file stays small.
+function setSlot(state, key, msg, now) {
+  if (!key) {
+    state.message = msg;
+    return;
+  }
+  const slots = state.sessionMessages && typeof state.sessionMessages === 'object' ? state.sessionMessages : {};
+  const kept = {};
+  for (const k of Object.keys(slots)) {
+    if (k !== key && isLive(slots[k], now)) kept[k] = slots[k];
+  }
+  if (msg) kept[key] = msg;
+  const next = {};
+  Object.keys(kept)
+    .sort((a, b) => (kept[b].at || 0) - (kept[a].at || 0))
+    .slice(0, MAX_SESSION_SLOTS)
+    .forEach((k) => { next[k] = kept[k]; });
+  state.sessionMessages = next;
+}
+
 /**
  * Signal a companion message to display in the Braille field.
  * Message auto-expires after tier-based TTL unless refreshed.
@@ -473,36 +526,41 @@ function minDwellForTier(tier) {
  *     notice carries a long control-hint string (~100 chars) that the default
  *     60-cap would cut mid-word, losing every command — it passes a higher maxLen
  *     so the full notice renders. Sanitization still runs regardless of maxLen.
+ *   {string} [sessionId] - the raising session; the message goes to its own slot
+ *     and shows only on its statusline. Without one it goes to the unscoped slot.
  *
- * Replacement policy: higher-tier message cannot be overwritten by lower-tier
- * while still active. Same-tier replacement waits for the active message's
- * min-dwell floor; higher-tier escalation still wins immediately.
+ * Replacement policy (per slot): higher-tier message cannot be overwritten by
+ * lower-tier while still active. Same-tier replacement waits for the active
+ * message's min-dwell floor; higher-tier escalation still wins immediately.
  */
 function signalMessage(text, opts) {
   // Backward-compat: if opts is a number, treat as ttlMs with flash tier
   let tier = 'flash';
   let ttlMs;
   let maxLen = 60;
+  let key = '';
   if (typeof opts === 'number') {
     ttlMs = opts;
   } else if (opts && typeof opts === 'object') {
     tier = opts.tier || 'flash';
     ttlMs = opts.ttlMs;
     if (typeof opts.maxLen === 'number' && opts.maxLen > 0) maxLen = Math.min(opts.maxLen, 200);
+    key = sessionKey(opts.sessionId);
   }
   if (!TIER_TTL[tier]) tier = 'flash';
   const effectiveTtl = ttlMs || TIER_TTL[tier] || 15000;
 
   const state = loadState();
+  const active = getSlot(state, key);
 
   // Priority check: reject lower-tier overwrites while a higher-tier message is still fresh.
   // Same-tier churn waits for the active message's min-dwell floor so visible
   // text does not repaint faster than the operator can read it.
-  if (state.message && state.message.text) {
+  if (active && active.text) {
     const now = Date.now();
-    const activeTier = state.message.tier || 'flash';
-    const age = now - (state.message.at || 0);
-    const stillFresh = age < (state.message.ttl || 15000);
+    const activeTier = active.tier || 'flash';
+    const age = now - (active.at || 0);
+    const stillFresh = age < (active.ttl || 15000);
     const incomingRank = TIER_RANK[tier] || 1;
     const activeRank = TIER_RANK[activeTier] || 1;
     if (stillFresh && incomingRank < activeRank) {
@@ -514,13 +572,13 @@ function signalMessage(text, opts) {
     }
   }
 
-  // Global rate limit ("slow the messages down"): suppress non-critical messages
-  // that arrive too soon after the last posted one, so the companion bubble does
-  // not repaint on every tool call. Critical-tier (rate-limit / errors /
+  // Per-slot rate limit ("slow the messages down"): suppress non-critical messages
+  // that arrive too soon after the slot's last posted one, so the companion bubble
+  // does not repaint on every tool call. Critical-tier (rate-limit / errors /
   // session-end) always bypasses. Tunable via companion.messageCooldownS.
-  if (tier !== 'critical' && state.message && state.message.at) {
+  if (tier !== 'critical' && active && active.at) {
     const cooldownMs = Math.max(0, cc().messageCooldownS || 0) * 1000;
-    if (cooldownMs > 0 && (Date.now() - state.message.at) < cooldownMs) {
+    if (cooldownMs > 0 && (Date.now() - active.at) < cooldownMs) {
       return;
     }
   }
@@ -535,12 +593,13 @@ function signalMessage(text, opts) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')  // control chars except \t\n
     .slice(0, maxLen);
 
-  state.message = {
+  const now = Date.now();
+  setSlot(state, key, {
     text: sanitized,
-    at: Date.now(),
+    at: now,
     ttl: effectiveTtl,
     tier,
-  };
+  }, now);
   saveState(state);
 }
 
@@ -549,32 +608,37 @@ function signalMessage(text, opts) {
  * Called on UserPromptSubmit so messages don't expire while the user is
  * typing or has the slash-command palette open.
  *
- * No-op if no active message.
+ * @param {string} [sessionId] - refreshes only that session's slot; without
+ *   one, only the unscoped slot. No-op if the slot has no active message.
  */
-function refreshMessage() {
+function refreshMessage(sessionId) {
   const state = loadState();
-  if (!state.message || !state.message.text) return;
+  const msg = getSlot(state, sessionKey(sessionId));
+  if (!msg || !msg.text) return;
   // Only refresh if still within TTL (don't resurrect expired messages)
-  const age = Date.now() - (state.message.at || 0);
-  if (age > (state.message.ttl || 15000)) return;
-  state.message.at = Date.now();
+  const age = Date.now() - (msg.at || 0);
+  if (age > (msg.ttl || 15000)) return;
+  msg.at = Date.now();
   saveState(state);
 }
 
 /**
  * Read the active companion message (if any, and not expired).
+ * @param {string} [sessionId] - the rendering session: its own slot first, then
+ *   the unscoped slot. Without one, only the unscoped slot.
  * @returns {{ text: string, age: number, tier: string } | null}
  */
-function activeMessage() {
+function activeMessage(sessionId) {
   const state = loadState();
-  if (!state.message || !state.message.text) return null;
-  const age = Date.now() - (state.message.at || 0);
-  if (age > (state.message.ttl || 15000)) return null;
-  return {
-    text: state.message.text,
-    age,
-    tier: state.message.tier || 'flash',
-  };
+  const now = Date.now();
+  const key = sessionKey(sessionId);
+  for (const k of key ? [key, ''] : ['']) {
+    const msg = getSlot(state, k);
+    if (isLive(msg, now)) {
+      return { text: msg.text, age: now - (msg.at || 0), tier: msg.tier || 'flash' };
+    }
+  }
+  return null;
 }
 
 // ── Exports ──
@@ -605,4 +669,6 @@ module.exports = {
   get HIGH_TOOL_COUNT() { return cc().highToolCount; },
   STATE_PATH,
   HEARTBEAT_WRITE_INTERVAL_MS,
+  MAX_SESSION_SLOTS,
+  sessionKey,
 };

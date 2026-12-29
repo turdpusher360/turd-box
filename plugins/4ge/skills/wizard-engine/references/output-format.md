@@ -1,7 +1,9 @@
 # Output Format Reference
 
 All 4ge output is plain monospace text. No ANSI. No color. Left-aligned. 2-space indent
-increments. See Anti-Patterns section for explicit prohibitions.
+increments. See Anti-Patterns section for explicit prohibitions. The only surfaces allowed
+ANSI are listed under Statusline Exception (statusline, boot screen, HUD canvas, usage screen),
+plus the status board (`docs/hud/status-board.md`).
 
 ---
 
@@ -131,7 +133,7 @@ Inline scan, research, or execute progress indicator.
 ```
   Scanning [4/9] hooks ...
   Researching [2/3] dependencies (deep, ~20s) ...
-  Applying [7/9] Set maxTurns on 3 agents .......... applied
+  Applying [7/9] Update last-verified on 3 agents .......... applied
 ```
 
 ---
@@ -288,6 +290,8 @@ These formatting rules apply to 4ge command output (wizard dashboards, forge sta
 **Boot Screen Exception:** The OS boot screen (`boot-screen.cjs`) is a visual status display invoked by `/4ge os`. It may use ANSI colors for readability, following the same exception as the statusline.
 
 **Conversation Canvas Exception:** The HUD engine (`hud-engine.cjs`) outputs rich ANSI visuals into the conversation area via Bash tool results. This output follows the Statusline Exception rules: ANSI colors, Unicode block characters, and wider layouts are permitted. The output-format.md component templates (Status Table, Score Bar, etc.) do not apply to engine output -- the engine owns its own visual vocabulary.
+
+**Usage Screen Exception:** The usage screen (`usage.cjs screen`, the bare `/4ge:usage` view) is a one-screen visual status display. Plain text is its default. With `--color` it adds 24-bit ANSI colour: green / amber / red level colours on its bars by threshold (a traffic-light scheme anti-pattern 6 would otherwise ban), plus dim, bold and accent text; `NO_COLOR` or `--plain` always wins and turns them off. Its block bars, sparkline and `AT CAP` / `NEAR CAP` tags appear in both modes. Every other `usage.cjs` subcommand (`gate`, `blocks`, `daily`, `monthly`, `session`) stays plain monospace with no ANSI.
 
 ---
 

@@ -27,13 +27,19 @@
  *       _runs/session-cartridge.json) or carry a `docs(session):` subject.
  *   (b) missing handoff — the session-cartridge's derived current session
  *       number has no matching `_runs/HANDOFF-S<N>.md`.
- *   (c) S-number-gap / minting-burst — R-07 (_runs/s547/recurring-failures-register.md):
- *       the upstream incident minted labels upstream-upstream for one continuing lane; the
- *       code-level counter bug (session number stuck/double-incrementing) has
- *       since been fixed and test-locked (upstream `deriveNextHandoffNumber`,
- *       `.claude/hooks/__tests__/hook-utils.test.js`), but the LABEL-discipline
- *       shape (a continuing lane minting multiple new S-numbers) is guarded by
- *       doctrine only. This check mechanizes that doctrine as a boot-brief warn.
+ *   (c) frame minting — the upstream incident minted labels upstream-upstream for one
+ *       continuing lane. Since the 2026-10-12 ruling every lead boot opens the
+ *       next S on purpose, so handoff-file counts and mtimes say nothing: 130+
+ *       boots carried a false "burst" warning (DFE ADV-06, 2026-10-23). The
+ *       check reads `_runs/.decisions.jsonl` instead: frame-open rows ("lead
+ *       boot: frame opened", "frame opened for the next lead", "Frame flip")
+ *       grouped by the session id inside the row id (`S<sn>.<role>-<hex>.<n>`).
+ *       One session owns one frame and may open one more as it rotates (a
+ *       rotation row, its last frame-open row). A second mint, or a new frame
+ *       opened with no rotation row, is the upstream shape and warns. The newest
+ *       frame must also follow the previous one by exactly one: a stray row
+ *       with a high `sn` makes go-claude jump a frame, and since each session
+ *       opens one frame nothing else would notice (Opus 5.5 audit of #543, P2).
  *
  * Fail-open by design, same contract as backlog-staleness.cjs: any missing
  * repo, non-git directory, git failure, or unparseable state returns a null
@@ -114,6 +120,23 @@ function checkUnpushedContinuity(opts) {
 }
 
 /**
+ * The cartridge's checked content as JSON text, or null. The number read from
+ * it goes into a boot line the model reads, so a file whose checksum is missing
+ * or wrong gives none. The parsed value is used, never the raw text.
+ * @param {string} cartridgePath
+ * @returns {string|null}
+ */
+function readCheckedCartridgeText(cartridgePath) {
+  try {
+    const { checkCartridgeFile } = require('../../../../lib/cartridge-digest.cjs');
+    const { cartridge } = checkCartridgeFile(cartridgePath);
+    return cartridge ? JSON.stringify(cartridge) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Check (b): does the session-cartridge's derived current session number
  * have a matching `_runs/HANDOFF-S<N>.md`?
  *
@@ -132,14 +155,10 @@ function checkHandoffGap(opts) {
 
   try {
     const cartridgePath = path.join(repoRoot, '_runs', 'session-cartridge.json');
-    let raw;
-    try {
-      raw = fs.readFileSync(cartridgePath, 'utf8');
-    } catch {
-      return empty;
-    }
+    const text = readCheckedCartridgeText(cartridgePath);
+    if (text === null) return empty;
 
-    const matches = raw.match(/S(\d{3,4})\b/g);
+    const matches = text.match(/S(\d{3,4})\b/g);
     if (!matches || matches.length === 0) return empty;
     let currentSession = null;
     for (const m of matches) {
@@ -161,97 +180,117 @@ function checkHandoffGap(opts) {
   }
 }
 
+const DECISIONS_REL = path.join('_runs', '.decisions.jsonl');
+/** Row ids look like `S755.lead-d7808566.1`: frame, then `<role>-<session hex>`, then a counter. */
+const ROW_ID_RE = /^S(\d+)\.([A-Za-z0-9]+-[0-9A-Za-z]+)\.\d+$/;
+/** The three observed frame-open topics (see the module header). */
+const FRAME_OPEN_RE = /frame\s+(?:opened|flip)|lead\s+boot/i;
+/** A frame-open row that hands the frame to the next lead. */
+const ROTATION_RE = /for the next lead|rotat|frame\s+flip/i;
+/** A boot row is never a rotation row, even when it says "after rotation". */
+const BOOT_RE = /lead\s+boot/i;
+
 /**
- * Check (c): scan `_runs/HANDOFF-S<digits>.md` filenames for a numbering gap
- * or a burst of new handoffs minted within a trailing 24h window (R-07,
- * _runs/s547/recurring-failures-register.md — the upstream label-minting shape).
+ * Check (c): frame minting, read from `_runs/.decisions.jsonl` (DFE ADV-06,
+ * 2026-10-23; replaces the handoff-file gap and mtime-burst branches, which
+ * contradicted the per-boot-S ruling of 2026-10-12 and fired falsely).
  *
- * Two independent warn conditions:
- *   1. GAP — newest minus second-newest > 1: a number was skipped (erroneous
- *      minting, or a lost/renamed handoff).
- *   2. BURST — >=3 handoff files with mtime within the trailing 24h of
- *      `opts.now` (defaults to `Date.now()`): one continuing lane minting
- *      multiple new S-numbers.
+ * Frame-open rows are grouped by the session id in the row id. A session's
+ * first frame is its own. It may open exactly one more frame, and only as its
+ * last frame-open row and only with a rotation row ("frame opened for the next
+ * lead", "Frame flip", "rotation"). Anything else — a second mint, or a new
+ * frame opened by a boot row from the same session — is the upstream shape.
  *
- * Fail-open: a missing `_runs/` dir, zero handoff files, or any thrown error
- * returns the empty shape with no warnings — same contract as the other two
- * checks in this module.
+ * The distinct frames across every frame-open row are also sorted; when the
+ * newest frame is more than one past the previous one, the check warns about
+ * the numbering gap (only the newest pair: the log rotates, and a historical
+ * gap must not warn on every boot).
  *
- * @param {{ repoRoot?: string, now?: number }} [opts]
- * @returns {{ numbers: number[], newest: number|null, secondNewest: number|null, gapWarning: string|null, burstCount: number, burstWarning: string|null, warnings: string[] }}
+ * Fail-open: a missing decisions file, malformed lines, rows without a
+ * parsable id or any thrown error return the empty shape with no warnings —
+ * same contract as the other two checks in this module.
+ *
+ * @param {{ repoRoot?: string }} [opts]
+ * @returns {{ rowsRead: number, sessions: Array<{ session: string, frames: number[] }>, frames: number[], warnings: string[] }}
  */
 function checkHandoffNumberGap(opts) {
   const options = opts || {};
   const repoRoot = options.repoRoot || process.cwd();
-  const now = typeof options.now === 'number' ? options.now : Date.now();
-  const empty = {
-    numbers: [],
-    newest: null,
-    secondNewest: null,
-    gapWarning: null,
-    burstCount: 0,
-    burstWarning: null,
-    warnings: [],
-  };
+  const empty = { rowsRead: 0, sessions: [], frames: [], warnings: [] };
 
   try {
-    const runsDir = path.join(repoRoot, '_runs');
-    let entries;
+    let text;
     try {
-      entries = fs.readdirSync(runsDir);
+      text = fs.readFileSync(path.join(repoRoot, DECISIONS_REL), 'utf8');
     } catch {
       return empty;
     }
 
-    const HANDOFF_FILE_RE = /^HANDOFF-S(\d+)[A-Za-z]?\.md$/;
-    const handoffFiles = [];
-    for (const entry of entries) {
-      const m = entry.match(HANDOFF_FILE_RE);
-      if (!m) continue;
-      const n = parseInt(m[1], 10);
-      if (!Number.isFinite(n)) continue;
-      let mtimeMs = null;
+    /** @type {Map<string, Array<{ frame: number, rotation: boolean }>>} */
+    const bySession = new Map();
+    let rowsRead = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let row;
       try {
-        mtimeMs = fs.statSync(path.join(runsDir, entry)).mtimeMs;
+        row = JSON.parse(line);
       } catch {
-        mtimeMs = null;
+        continue;
       }
-      handoffFiles.push({ name: entry, number: n, mtimeMs });
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      rowsRead++;
+      const topic = typeof row.topic === 'string' ? row.topic : '';
+      if (!FRAME_OPEN_RE.test(topic)) continue;
+      const idm = typeof row.id === 'string' ? ROW_ID_RE.exec(row.id) : null;
+      if (!idm) continue;
+      const frame = typeof row.sn === 'number' && Number.isFinite(row.sn) ? row.sn : parseInt(idm[1], 10);
+      if (!Number.isFinite(frame)) continue;
+      const session = idm[2];
+      let opens = bySession.get(session);
+      if (!opens) {
+        opens = [];
+        bySession.set(session, opens);
+      }
+      opens.push({ frame, rotation: ROTATION_RE.test(topic) && !BOOT_RE.test(topic) });
     }
 
-    if (handoffFiles.length === 0) return empty;
+    /** @type {Array<{ session: string, frames: number[] }>} */
+    const sessions = [];
+    /** @type {string[]} */
+    const warnings = [];
+    for (const [session, opens] of bySession) {
+      /** @type {number[]} */
+      const frames = [];
+      for (const o of opens) if (!frames.includes(o.frame)) frames.push(o.frame);
+      sessions.push({ session, frames });
+      if (frames.length < 2) continue;
+      const minted = frames.slice(1);
+      const last = opens[opens.length - 1];
+      const legit = minted.length === 1 && last.rotation && last.frame === minted[0];
+      if (legit) continue;
+      warnings.push(
+        `session ${session} opened frames ${frames.map((f) => `S${f}`).join(', ')} with no rotation row between them — one continuing session must not mint multiple S-numbers (upstream class)`
+      );
+    }
 
-    const numbers = [...new Set(handoffFiles.map((f) => f.number))].sort((a, b) => a - b);
-
-    let gapWarning = null;
-    const newest = numbers[numbers.length - 1];
-    const secondNewest = numbers.length >= 2 ? numbers[numbers.length - 2] : null;
-    if (secondNewest !== null) {
-      const gap = newest - secondNewest;
+    /** @type {number[]} */
+    const allFrames = [];
+    for (const opens of bySession.values()) {
+      for (const o of opens) if (!allFrames.includes(o.frame)) allFrames.push(o.frame);
+    }
+    allFrames.sort((a, b) => a - b);
+    if (allFrames.length >= 2) {
+      const newest = allFrames[allFrames.length - 1];
+      const previous = allFrames[allFrames.length - 2];
+      const gap = newest - previous;
       if (gap > 1) {
-        gapWarning = `handoff numbering gap: S${secondNewest} → S${newest} skips ${gap - 1} number(s) — compact/resume must not mint S-numbers (upstream class)`;
+        warnings.push(
+          `frame numbering gap: S${previous} → S${newest} skips ${gap - 1} number(s) — a frame opened past the next number; look for a stray high-sn row (upstream class)`
+        );
       }
     }
 
-    const DAY_MS = 24 * 60 * 60 * 1000;
-    const burstCount = handoffFiles.filter(
-      (f) => typeof f.mtimeMs === 'number' && now - f.mtimeMs <= DAY_MS && now - f.mtimeMs >= 0
-    ).length;
-
-    let burstWarning = null;
-    if (burstCount >= 3) {
-      burstWarning = `${burstCount} handoffs minted within 24h — one continuing lane must not mint multiple S-numbers (upstream class)`;
-    }
-
-    return {
-      numbers,
-      newest,
-      secondNewest,
-      gapWarning,
-      burstCount,
-      burstWarning,
-      warnings: [gapWarning, burstWarning].filter(Boolean),
-    };
+    return { rowsRead, sessions, frames: allFrames, warnings };
   } catch {
     return empty;
   }
@@ -261,7 +300,7 @@ function checkHandoffNumberGap(opts) {
  * Run all three checks and collect any warnings. Independent — a failure in
  * one check never suppresses the others.
  *
- * @param {{ repoRoot?: string, now?: number }} [opts]
+ * @param {{ repoRoot?: string }} [opts]
  * @returns {{ continuity: object, handoff: object, numbering: object, warnings: string[] }}
  */
 function checkCloseoutTripwire(opts) {
@@ -283,15 +322,7 @@ function checkCloseoutTripwire(opts) {
   try {
     numbering = checkHandoffNumberGap(opts);
   } catch {
-    numbering = {
-      numbers: [],
-      newest: null,
-      secondNewest: null,
-      gapWarning: null,
-      burstCount: 0,
-      burstWarning: null,
-      warnings: [],
-    };
+    numbering = { rowsRead: 0, sessions: [], frames: [], warnings: [] };
   }
 
   const warnings = [continuity.warning, handoff.warning, ...(numbering.warnings || [])].filter(Boolean);

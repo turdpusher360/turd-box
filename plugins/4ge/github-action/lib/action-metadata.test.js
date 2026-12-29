@@ -6,23 +6,40 @@ describe('action metadata', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const passes = readFileSync(new URL('../passes.json', import.meta.url), 'utf8');
   const entrypoint = readFileSync(new URL('../entrypoint.sh', import.meta.url), 'utf8');
+  const runPass = readFileSync(new URL('./run-pass.js', import.meta.url), 'utf8');
 
   it('passes the pull request head SHA for inline review commit anchoring', () => {
     expect(actionYml).toContain('GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}');
   });
 
-  it('exposes a separate Opus model input defaulting to the current Opus ID', () => {
+  it('exposes separate Sonnet and Opus model inputs defaulting to the 5.5 model IDs', () => {
+    expect(actionYml).toContain('model:');
+    expect(actionYml).toContain('default: "claude-sonnet-5-5"');
     expect(actionYml).toContain('opus_model:');
-    expect(actionYml).toContain('default: "claude-opus-4-8"');
+    expect(actionYml).toContain('default: "claude-opus-5-5"');
     expect(actionYml).toContain('DFE_OPUS_MODEL: ${{ inputs.opus_model }}');
     expect(actionYml).toContain('DFE_MODEL: ${{ inputs.model }}');
   });
 
-  it('documents the pinned-stability Opus option without changing the Sonnet default', () => {
-    expect(actionYml).toContain('default: "claude-sonnet-5"');
-    expect(readme).toContain('`opus_model` | `claude-opus-4-8`');
+  it('documents the 5.5 defaults, keeps pinned-stability Opus options, and excludes banned model IDs', () => {
+    expect(readme).toContain('`model` | `claude-sonnet-5-5`');
+    expect(readme).toContain('`opus_model` | `claude-opus-5-5`');
+    expect(readme).toContain('model: "claude-sonnet-5-5"');
+    expect(readme).toContain('opus_model: "claude-opus-5-5"');
+    expect(readme).toContain('`claude-opus-4-8`');
     expect(readme).toContain('`claude-opus-4-7`');
     expect(readme).toContain('pinned-stability');
+    expect(runPass).toMatch(/const ALLOWED_SONNET_MODELS = new Set\(\['claude-sonnet-5-5'\]\);/);
+    expect(runPass).toContain("readModelEnv('DFE_MODEL', 'claude-sonnet-5-5')");
+    expect(runPass).toContain("readModelEnv('DFE_OPUS_MODEL', 'claude-opus-5-5')");
+    expect(runPass).toContain("'claude-opus-5-5'");
+    expect(runPass).toContain("'claude-opus-4-8'");
+    expect(runPass).toContain("'claude-opus-4-7'");
+    for (const source of [actionYml, readme, runPass]) {
+      expect(source).not.toMatch(/(?<![A-Za-z0-9-])claude-sonnet-5(?![A-Za-z0-9-])/);
+      expect(source).not.toMatch(/(?<![A-Za-z0-9-])claude-opus-5(?![A-Za-z0-9-])/);
+      expect(source).not.toMatch(/(?<![A-Za-z0-9-])claude-haiku-4-5(?![A-Za-z0-9-])/);
+    }
   });
 
   it('uses public verdict vocabulary by default', () => {

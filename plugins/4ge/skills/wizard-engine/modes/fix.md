@@ -69,11 +69,7 @@ Display the capture confirmation using Component 7 (Confirmation Card) format fr
   Inbox     N items (M open)
 ```
 
-**Follow-up suggestion:** After the confirmation card, display a contextual suggestion based on inbox state:
-
-- If inbox has 5+ open items in the same category: `"Inbox has N items in <category>. Run /outhouse --category <category> to address."`
-- If inbox has 3+ total open items but no category has 5+: `"Inbox has N open items. Run /outhouse to address."`
-- Otherwise: no suggestion (avoid noise for low item counts).
+After the confirmation card, end with the Next steps section at the end of this file. Print nothing else after the card.
 
 ## Auto-Capture
 
@@ -97,3 +93,11 @@ Items older than `max_age_days` (default 30) are auto-purged.
 ## Auto-Promote
 
 Recurring issues (same category + similar description 3+ times) are auto-promoted to `[suggested]` in the fix menu. Auto-promote can never elevate to `[recommended]` -- that tier requires research-grounded confidence.
+
+## Next steps
+
+After the confirmation card, end with plain `Next:` lines chosen by the open items in the inbox. Put one runnable command on each line. Never end with a sign-off picker, and never ask the user to confirm the capture: it is already stored.
+
+- 5 or more open items in one category: write `Next: /4ge:outhouse --category <category>`. It scans that category and opens its fix menu. If that category is `uncategorized`, write `Next: /4ge:outhouse` instead, because the scan has no such category.
+- 3 or more open items in total, and no category has 5: write `Next: /4ge:outhouse`. It runs the full scan and its fix menu.
+- Fewer than 3 open items: write no `Next:` line. The card is the whole output, so a low count adds no noise.

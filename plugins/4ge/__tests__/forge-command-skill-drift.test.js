@@ -317,3 +317,56 @@ describe('forge SKILL burn-gate step — installed-surface path contract', () =>
     expect(skill).not.toMatch(/node plugins\/4ge\/bin\/usage\.cjs/);
   });
 });
+
+// Bare-call hub contract (capability-survey row 4, 2026-11-17). The menu for an
+// empty `/forge` lives in the skill's "Empty Args: Guided Forge Hub" section,
+// never in commands/forge.md (plugin-vocabulary.md: the command is a thin
+// dispatcher). The command's empty branch must point at that hub, not ask for a
+// task itself, and every hub leaf must route to a command that exists, once.
+describe('forge SKILL guided hub — bare-call menu contract', () => {
+  const command = readPluginFile('commands/forge.md');
+  const commandBody = splitFrontmatter(command).body;
+  const skill = readPluginFile('skills/forge/SKILL.md');
+  const HUB_HEADING = '## Empty Args: Guided Forge Hub';
+
+  const hubSection = () => {
+    const start = skill.indexOf(HUB_HEADING);
+    if (start === -1) return '';
+    const rest = skill.slice(start + HUB_HEADING.length);
+    const next = rest.search(/^## /m);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  const commandNames = fs
+    .readdirSync(path.join(pluginRoot, 'commands'))
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => name.slice(0, -3));
+
+  it("command's empty-argument branch points at the skill's hub and does not ask for a task", () => {
+    const emptyLines = commandBody.split('\n').filter((line) => /^- If empty:/.test(line));
+    expect(emptyLines, 'commands/forge.md needs exactly one "- If empty:" branch').toHaveLength(1);
+    expect(emptyLines[0]).not.toMatch(/ask (?:the user |them )?for (?:a|the) task/i);
+    expect(emptyLines[0]).toContain('Guided Forge Hub');
+    expect(skill).toContain(HUB_HEADING);
+  });
+
+  it('every slash-command route in the hub resolves to a file in commands/', () => {
+    const hub = hubSection();
+    expect(hub, 'skill has no "' + HUB_HEADING + '" section').not.toBe('');
+    // A slash preceded by a word char, ".", "/" or "-" is a path segment
+    // (`_runs/os/...`, `plugins/4ge/bin/...`, "code/security"), not a route.
+    // A sub-form such as `/4ge:audit panel` resolves to its command `audit`.
+    const names = [...hub.matchAll(/(?<![\w./-])\/(?:4ge:)?([a-z][a-z0-9-]*)/g)].map((m) => m[1]);
+    expect(names.length, 'hub section names no slash-command route').toBeGreaterThan(0);
+    const missing = [...new Set(names.filter((name) => !commandNames.includes(name)))];
+    expect(missing, 'hub routes to commands that do not exist').toEqual([]);
+  });
+
+  it('no route is listed twice in the hub', () => {
+    // Keyed on the full route (command plus sub-form, `4ge:` stripped), so
+    // `/audit` and `/4ge:audit panel` are distinct leaves.
+    const routes = [...hubSection().matchAll(/route to \/(?:4ge:)?([^\n]*?)\.?[ \t]*$/gm)].map((m) => m[1].trim());
+    expect(routes.length, 'hub section has no "route to" leaves').toBeGreaterThan(0);
+    const duplicates = [...new Set(routes.filter((route, i) => routes.indexOf(route) !== i))];
+    expect(duplicates, 'hub lists the same route more than once').toEqual([]);
+  });
+});

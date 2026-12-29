@@ -1,6 +1,6 @@
 ---
 description: "Repository maintenance hub: health wizard, fix-collector, evolve, lint, blueprint, wizard suite. Use /outhouse for the menu or /outhouse --quick for a fast score."
-argument-hint: "[--quick | --auto-safe | --report | --dry-run | (empty for menu) | ...]"
+argument-hint: "[--quick] [--ci] [--auto-safe] [--preflight] [--report] [--dry-run] [--show-suppressed] [--research-depth <quick|standard|deep>] [--category <name>] | (empty for menu)"
 paths: ["plugins/4ge/**", ".claude/**", "_runs/**"]
 ---
 
@@ -69,3 +69,15 @@ options:
 ```
 
 After a selection, dispatch exactly as if the operator had typed the direct command. For "Run the health wizard", start the wizard-engine pipeline with mode=outhouse the way the flags path above does: read its SKILL.md, since the Skill tool cannot start it. The menu is a router, not a new implementation path; preserve direct-command semantics. Do not ask extra confirmation when the selected action is unambiguous.
+
+---
+
+## Next steps
+
+When the wizard run ends, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. The fix menu (Stage 4) and the ship menu (Stage 6) are decisions. Ask them as the skill says, then write the `Next:` lines. Never end with a sign-off picker, and never ask the operator to approve the run.
+
+- `--ci` prints JSON only: write no `Next:` line, so the output stays machine-readable.
+- After `--quick`, `--report` or `--dry-run`: write `Next: /4ge:outhouse`. Its first menu option runs the full scan, the triage and the fix menu.
+- A manual-tier finding stays open: write `Next: /4ge:forge <the fix it needs>` for each one.
+- Changes stay uncommitted (`--preflight` passed, or the ship menu ended on diff only or manual): write `Next: /4ge:ship`. It opens the delivery menu.
+- The hub menu routed to another command: that command writes its own `Next:` lines.

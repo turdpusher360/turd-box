@@ -54,8 +54,8 @@ if (!diffContent.trim()) {
 
 // ─── Determine model ──────────────────────────────────────────────────────────
 
-const ALLOWED_SONNET_MODELS = new Set(['claude-sonnet-5', 'claude-sonnet-5-5']);
-const ALLOWED_OPUS_MODELS = new Set(['claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-5-5']);
+const ALLOWED_SONNET_MODELS = new Set(['claude-sonnet-5-5']);
+const ALLOWED_OPUS_MODELS = new Set(['claude-opus-5-5', 'claude-opus-4-8', 'claude-opus-4-7']);
 
 function readModelEnv(envName, defaultValue) {
   return (process.env[envName] || defaultValue).trim();
@@ -68,8 +68,8 @@ function validateModelId(envName, model, allowedModels) {
   process.exit(1);
 }
 
-const BASE_MODEL = readModelEnv('DFE_MODEL', 'claude-sonnet-5');
-const OPUS_MODEL = readModelEnv('DFE_OPUS_MODEL', 'claude-opus-4-8');
+const BASE_MODEL = readModelEnv('DFE_MODEL', 'claude-sonnet-5-5');
+const OPUS_MODEL = readModelEnv('DFE_OPUS_MODEL', 'claude-opus-5-5');
 
 validateModelId('DFE_MODEL', BASE_MODEL, ALLOWED_SONNET_MODELS);
 validateModelId('DFE_OPUS_MODEL', OPUS_MODEL, ALLOWED_OPUS_MODELS);

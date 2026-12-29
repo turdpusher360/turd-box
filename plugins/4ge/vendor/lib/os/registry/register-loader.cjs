@@ -33,8 +33,13 @@ const ALLOWED_STATUS = new Set(['enforced', 'doctrine-only', 'retiring']);
 const ALLOWED_CHECK_TYPES = new Set([
   'grep', 'grep-absent', 'json-path', 'json-path-absent', 'cmd', 'heartbeat', 'crontab-line',
 ]);
+const ALLOWED_ALARM_OWNERS = new Set(['lead', 'operator']);
+const ALLOWED_ALARM_KEYS = new Set(['owner', 'next_command', 'label', 'hold_until', 'hold_decision_row']);
+const MAX_ALARMS = 10;
 const ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}/;
+const EXACT_ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DECISION_ROW_PATTERN = /^S\d+\.[A-Za-z0-9_-]+\.\d+$/;
 
 function defaultRegisterPath(repoRoot) {
   return path.join(repoRoot || process.cwd(), 'lib', 'os', 'registry', 'constraint-register.json');
@@ -42,6 +47,70 @@ function defaultRegisterPath(repoRoot) {
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** True only for a real calendar date in YYYY-MM-DD form (rejects 2026-02-30). */
+function isValidIsoDay(value) {
+  if (typeof value !== 'string') return false;
+  const m = EXACT_ISO_DAY_PATTERN.exec(value);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+/**
+ * Validate an optional entry.alarm object.
+ * @param {any} alarm
+ * @param {any} entry
+ * @param {string} where
+ * @returns {string[]} errors
+ */
+function validateAlarm(alarm, entry, where) {
+  const errors = [];
+  if (!isPlainObject(alarm)) {
+    return [`${where}: alarm must be an object when present`];
+  }
+  for (const key of Object.keys(alarm)) {
+    if (!ALLOWED_ALARM_KEYS.has(key)) {
+      errors.push(`${where}: unknown alarm field "${key}" (allowed: ${[...ALLOWED_ALARM_KEYS].join(', ')})`);
+    }
+  }
+  if (entry.check === undefined) {
+    errors.push(`${where}: an entry with "alarm" must define a "check"`);
+  }
+  if (typeof alarm.owner !== 'string' || !ALLOWED_ALARM_OWNERS.has(alarm.owner)) {
+    errors.push(`${where}: owner must be one of ${[...ALLOWED_ALARM_OWNERS].join('|')}`);
+  }
+  if (typeof alarm.next_command !== 'string' || alarm.next_command.trim().length === 0 || /[\r\n]/.test(alarm.next_command)) {
+    errors.push(`${where}: next_command must be a non-empty single-line string`);
+  }
+  if (alarm.label !== undefined) {
+    if (typeof alarm.label !== 'string' || alarm.label.trim().length === 0 || /[\r\n]/.test(alarm.label)) {
+      errors.push(`${where}: label must be a non-empty single-line string when present`);
+    }
+  }
+  const hasHoldDate = alarm.hold_until !== undefined && alarm.hold_until !== null;
+  const hasHoldRow = alarm.hold_decision_row !== undefined && alarm.hold_decision_row !== null;
+  if (hasHoldDate) {
+    if (!isValidIsoDay(alarm.hold_until)) {
+      errors.push(`${where}: hold_until must be a valid calendar ISO date YYYY-MM-DD`);
+    }
+    if (!hasHoldRow) {
+      errors.push(`${where}: hold_until requires hold_decision_row naming the decision row that set the hold`);
+    }
+  }
+  if (hasHoldRow) {
+    if (typeof alarm.hold_decision_row !== 'string' || !DECISION_ROW_PATTERN.test(alarm.hold_decision_row)) {
+      errors.push(`${where}: hold_decision_row must match ${DECISION_ROW_PATTERN}`);
+    }
+    if (!hasHoldDate) {
+      errors.push(`${where}: hold_decision_row requires hold_until`);
+    }
+  }
+  return errors;
 }
 
 /**
@@ -238,6 +307,10 @@ function validateEntry(entry, index, seenIds) {
     errors.push(`${where} (${entry.id}): note must be a string when present`);
   }
 
+  if (entry.alarm !== undefined) {
+    errors.push(...validateAlarm(entry.alarm, entry, `${where} (${entry.id}).alarm`));
+  }
+
   return errors;
 }
 
@@ -263,9 +336,14 @@ function validateRegister(parsed) {
   }
 
   const seenIds = new Set();
+  let alarmCount = 0;
   parsed.constraints.forEach((entry, i) => {
+    if (isPlainObject(entry) && entry.alarm !== undefined) alarmCount += 1;
     errors.push(...validateEntry(entry, i, seenIds));
   });
+  if (alarmCount > MAX_ALARMS) {
+    errors.push(`at most ${MAX_ALARMS} entries may have an "alarm" field (found ${alarmCount})`);
+  }
 
   return { ok: errors.length === 0, errors };
 }
@@ -302,12 +380,18 @@ module.exports = {
   loadRegister,
   validateRegister,
   validateEntry,
+  validateAlarm,
   validateCheckObject,
   validateCrontabLineRearmInvariant,
   defaultRegisterPath,
+  isValidIsoDay,
   ALLOWED_CLASSES,
   ALLOWED_REARM,
   ALLOWED_CADENCE,
   ALLOWED_STATUS,
   ALLOWED_CHECK_TYPES,
+  ALLOWED_ALARM_OWNERS,
+  ALLOWED_ALARM_KEYS,
+  DECISION_ROW_PATTERN,
+  MAX_ALARMS,
 };

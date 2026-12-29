@@ -616,19 +616,16 @@ async function handleRequest(req, res) {
         return;
       }
 
-      // HMAC auth: reject unauthenticated requests when secret is available
-      if (_hmacSecret) {
-        if (!verifyRequestHmac(req, rawBody || '')) {
-          sendJson(res, 403, { error: 'Invalid or missing X-AISLE-HMAC header' });
-          return;
-        }
-      } else {
-        const remote = req.socket.remoteAddress;
-        const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-        if (!isLocal) {
-          sendJson(res, 403, { error: 'Learn requires HMAC or localhost' });
-          return;
-        }
+      // HMAC auth, always. With no secret loaded there is nothing to verify
+      // against, so /learn is refused: the server listens only on loopback, so
+      // "the caller is local" would admit every local process and browser page.
+      if (!_hmacSecret) {
+        sendJson(res, 403, { error: 'Learn is disabled: no HMAC secret loaded' });
+        return;
+      }
+      if (!verifyRequestHmac(req, rawBody || '')) {
+        sendJson(res, 403, { error: 'Invalid or missing X-AISLE-HMAC header' });
+        return;
       }
 
       const { findingId, feedback, agentId } = input;
@@ -663,19 +660,16 @@ async function handleRequest(req, res) {
         rawBody = await readBody(req);
       } catch { /* non-fatal — empty body is valid for shutdown */ }
 
-      // Shutdown auth: HMAC when available, localhost-only fallback
-      if (_hmacSecret) {
-        if (!verifyRequestHmac(req, rawBody)) {
-          sendJson(res, 403, { error: 'Invalid or missing X-AISLE-HMAC header' });
-          return;
-        }
-      } else {
-        const remote = req.socket.remoteAddress;
-        const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-        if (!isLocal) {
-          sendJson(res, 403, { error: 'Shutdown requires HMAC or localhost' });
-          return;
-        }
+      // Shutdown auth: HMAC, always. With no secret loaded, /shutdown is
+      // refused (same reason as /learn); SIGTERM/SIGINT and the idle timer
+      // still stop the server.
+      if (!_hmacSecret) {
+        sendJson(res, 403, { error: 'Shutdown is disabled: no HMAC secret loaded' });
+        return;
+      }
+      if (!verifyRequestHmac(req, rawBody)) {
+        sendJson(res, 403, { error: 'Invalid or missing X-AISLE-HMAC header' });
+        return;
       }
 
       sendJson(res, 200, { ok: true });
@@ -840,11 +834,20 @@ function startup() {
   if (stateDir) {
     try {
       const hmacPath = path.join(stateDir, 'hmac-secret');
-      _hmacSecret = fs.readFileSync(hmacPath, 'utf8').trim();
-      process.stderr.write('[AISLE-SERVER] HMAC secret loaded — /shutdown and /learn require authentication\n');
+      const loaded = fs.readFileSync(hmacPath, 'utf8').trim();
+      // A secret of only whitespace or NUL bytes is no secret: HMAC zero-pads
+      // short keys, so it equals the empty key anyone can compute with.
+      if (/[^\s\0]/.test(loaded)) {
+        _hmacSecret = loaded;
+        process.stderr.write('[AISLE-SERVER] HMAC secret loaded — /shutdown and /learn require authentication\n');
+      } else {
+        _hmacSecret = null;
+        process.stderr.write('[AISLE-SERVER] Warning: HMAC secret is empty — /shutdown and /learn disabled (403)\n');
+      }
     } catch (err) {
-      process.stderr.write(`[AISLE-SERVER] Warning: HMAC secret not found (${err.code || err.message}) — /shutdown and /learn unauthenticated\n`);
-      // Non-fatal — endpoints operate without auth (setup-mode or first boot)
+      process.stderr.write(`[AISLE-SERVER] Warning: HMAC secret not found (${err.code || err.message}) — /shutdown and /learn disabled (403)\n`);
+      // Non-fatal — the server still runs (setup-mode or first boot), but the
+      // mutating endpoints refuse every caller until a secret exists.
       _hmacSecret = null;
     }
   }

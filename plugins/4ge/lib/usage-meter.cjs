@@ -54,6 +54,11 @@ const readline = require('node:readline');
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const DEFAULT_BLOCK_HOURS = 5;
+const PLAN_USAGE_STALE_MS = 30 * 60 * 1000;
+const PLAN_USAGE_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const PLAN_USAGE_MAX_RESET_MS = 8 * DAY_MS;
+const PLAN_USAGE_MAX_BYTES = 64 * 1024;
+const PLAN_NAME_RE = /^[A-Za-z0-9 ._-]{1,32}$/;
 const SYNTHETIC_MODEL = '<synthetic>';
 const DEFAULT_PRICING_PATH = path.join(__dirname, 'data', 'model-pricing.json');
 const PARSE_CONCURRENCY = 4;
@@ -73,6 +78,161 @@ const INVALID_MODEL = '(invalid-model)';
 // anything else is rejected at load (fail-visible) instead of zero-filled —
 // a zero-filled rate silently prices a high-burn block at $0.
 const REQUIRED_RATES = ['input', 'output', 'cache_write_5m', 'cache_write_1h', 'cache_read'];
+
+// ---------------------------------------------------------------------------
+// Plan usage state
+// ---------------------------------------------------------------------------
+
+function unavailablePlanUsage(error) {
+  return {
+    available: false,
+    plan: null,
+    fiveHour: null,
+    sevenDay: null,
+    updatedAt: null,
+    ageMs: null,
+    stale: false,
+    error,
+  };
+}
+
+/** Parse an ISO timestamp without Date.parse's calendar-date normalization. */
+function parsePlanTimestamp(value) {
+  if (typeof value !== 'string') return NaN;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return NaN;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1
+    || day > new Date(Date.UTC(year, month, 0)).getUTCDate()
+    || hour > 23 || minute > 59 || second > 59) return NaN;
+
+  return Date.parse(value);
+}
+
+/** Resolve the usage-probe state file without reading credentials or network. */
+function resolvePlanUsagePath(opts) {
+  const o = opts || {};
+  const env = o.env || process.env;
+  if (o.statePath != null) return o.statePath;
+  if (env.FORGE_USAGE_STATE) return env.FORGE_USAGE_STATE;
+  const projectDir = env.CLAUDE_PROJECT_DIR || o.cwd || process.cwd();
+  return path.join(projectDir, '_runs', 'os', 'usage-state.json');
+}
+
+function readPlanStateText(statePath) {
+  let fd;
+  try {
+    fd = fs.openSync(statePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { error: 'unreadable state file' };
+    if (stat.size > PLAN_USAGE_MAX_BYTES) return { error: 'invalid state file' };
+    // fstat can report zero for a regular file, or the file can grow afterward.
+    // Read one sentinel byte beyond the cap, never an unbounded read to EOF.
+    const buffer = Buffer.alloc(PLAN_USAGE_MAX_BYTES + 1);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const count = fs.readSync(fd, buffer, bytesRead, buffer.length - bytesRead, null);
+      if (count === 0) break;
+      bytesRead += count;
+    }
+    if (bytesRead > PLAN_USAGE_MAX_BYTES) return { error: 'invalid state file' };
+    return { text: buffer.toString('utf8', 0, bytesRead) };
+  } catch (error) {
+    return {
+      error: error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+        ? 'missing state file'
+        : 'unreadable state file',
+    };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* best-effort close after read failure */ }
+    }
+  }
+}
+
+function parsePlanWindow(window, updatedMs, now) {
+  if (!window || typeof window !== 'object' || !isFiniteNumber(window.pct)
+    || window.pct < 0 || window.pct > 1000) return null;
+  const resetMs = parsePlanTimestamp(window.resets_at);
+  if (!Number.isFinite(resetMs) || resetMs > updatedMs + PLAN_USAGE_MAX_RESET_MS) return null;
+  const expired = resetMs <= now;
+  return {
+    pct: expired ? null : window.pct,
+    resetsAt: window.resets_at,
+    expired,
+  };
+}
+
+/**
+ * Read the usage-probe's non-secret cached plan state.
+ *
+ * The clock, environment, cwd and explicit state path are injectable so this
+ * remains deterministic in tests. A bad or absent state is data unavailability,
+ * not a command failure; callers keep their existing exit-code contracts.
+ */
+function readPlanUsage(opts) {
+  const o = opts || {};
+  const now = Number.isFinite(o.now) ? o.now : Date.now();
+  let statePath;
+  let state;
+  try {
+    statePath = resolvePlanUsagePath(o);
+    state = readPlanStateText(statePath);
+  } catch (error) {
+    return unavailablePlanUsage('unreadable state file');
+  }
+  if (state.error) return unavailablePlanUsage(state.error);
+
+  let raw;
+  try {
+    raw = JSON.parse(state.text);
+  } catch {
+    return unavailablePlanUsage('invalid JSON');
+  }
+  if (!raw || typeof raw !== 'object' || raw.available !== true) {
+    return unavailablePlanUsage('state unavailable');
+  }
+
+  const updatedMs = parsePlanTimestamp(raw.updated_at);
+  const validPlan = raw.plan === null || (typeof raw.plan === 'string' && PLAN_NAME_RE.test(raw.plan));
+  if (!validPlan || !Number.isFinite(updatedMs)
+    || updatedMs > now + PLAN_USAGE_FUTURE_SKEW_MS) {
+    return unavailablePlanUsage('invalid state');
+  }
+
+  const fiveHour = parsePlanWindow(raw.five_hour, updatedMs, now);
+  const sevenDay = parsePlanWindow(raw.seven_day, updatedMs, now);
+  const ageMs = Math.max(0, now - updatedMs);
+  let credentialsNewer = false;
+  try {
+    const env = o.env || process.env;
+    const home = env.HOME || env.USERPROFILE || os.homedir();
+    const credentialsStat = fs.statSync(path.join(home, '.claude', '.credentials.json'));
+    credentialsNewer = credentialsStat.mtimeMs > updatedMs;
+  } catch {
+    // Credentials are never opened. Missing/unstatable metadata adds no signal.
+  }
+  return {
+    available: true,
+    plan: raw.plan,
+    // The probe binds this non-secret tag to the plan read. Never infer it
+    // from transcript activity, which can continue under another login.
+    ...(typeof raw.account8 === 'string' && raw.account8.length === 8 && /^[0-9a-f]{8}$/i.test(raw.account8)
+      ? { account8: raw.account8.toLowerCase() } : {}),
+    fiveHour,
+    sevenDay,
+    updatedAt: raw.updated_at,
+    ageMs,
+    stale: ageMs > PLAN_USAGE_STALE_MS || credentialsNewer,
+    error: null,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Discovery
@@ -314,6 +474,51 @@ function extractEntries(raw) {
   return out;
 }
 
+// Session metadata (opt-in, see extractSessionMeta). Labels are operator-set
+// free text: control, C1, bidi and line/paragraph separators are stripped and
+// the result is length-capped before it can reach a render or JSON key.
+const SESSION_META_TYPES = new Set(['agent-name', 'custom-title', 'session-owner']);
+const ACCOUNT_UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const ENTRYPOINT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const SESSION_LABEL_MAX = 80;
+
+function cleanSessionLabel(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '').trim();
+  if (!s) return null;
+  return s.length > SESSION_LABEL_MAX ? s.slice(0, SESSION_LABEL_MAX) : s;
+}
+
+/**
+ * Session metadata from one parsed JSONL object, or null. Copies ONLY the
+ * session id plus one of: the session label (`agent-name` / `custom-title`),
+ * the owning account uuid (`session-owner`), or the entrypoint of an
+ * assistant record (`cli`, `sdk-cli`, ...). No content, no email, no org.
+ */
+function extractSessionMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sessionId = typeof raw.sessionId === 'string' && OPAQUE_ID_RE.test(raw.sessionId) ? raw.sessionId : null;
+  if (!sessionId) return null;
+  if (raw.type === 'agent-name') {
+    const label = cleanSessionLabel(raw.agentName);
+    return label ? { sessionId, label } : null;
+  }
+  if (raw.type === 'custom-title') {
+    const label = cleanSessionLabel(raw.customTitle);
+    return label ? { sessionId, label } : null;
+  }
+  if (raw.type === 'session-owner') {
+    return typeof raw.accountUuid === 'string' && ACCOUNT_UUID_RE.test(raw.accountUuid)
+      ? { sessionId, accountUuid: raw.accountUuid.toLowerCase() }
+      : null;
+  }
+  if (raw.type === 'assistant' && raw.isSidechain !== true
+    && typeof raw.entrypoint === 'string' && ENTRYPOINT_RE.test(raw.entrypoint)) {
+    return { sessionId, entrypoint: raw.entrypoint };
+  }
+  return null;
+}
+
 /**
  * Stream-parse one transcript file line-by-line (never loads the whole file).
  * Malformed / partial lines are counted and skipped, never thrown. File-level
@@ -322,15 +527,20 @@ function extractEntries(raw) {
  * readline.Interface emit 'error' for input failures — an unhandled rl
  * 'error' crashes the process (uncaught exit 1), violating the exit contract.
  */
-function parseTranscriptFile(filePath) {
+function parseTranscriptFile(filePath, opts) {
+  const collectMeta = !!(opts && opts.sessionMeta);
   return new Promise((resolve) => {
     const entries = [];
+    const meta = collectMeta ? [] : null;
+    let lastEntrypoint = null;
     let parseErrors = 0;
     let settled = false;
     const settle = (fileError) => {
       if (settled) return;
       settled = true;
-      resolve({ entries, parseErrors, fileError: fileError || null });
+      const res = { entries, parseErrors, fileError: fileError || null };
+      if (meta) res.meta = meta;
+      resolve(res);
     };
     let stream;
     try {
@@ -356,6 +566,16 @@ function parseTranscriptFile(filePath) {
         return;
       }
       for (const entry of extractEntries(raw)) entries.push(entry);
+      if (meta && raw && (SESSION_META_TYPES.has(raw.type) || raw.type === 'assistant')) {
+        const m = extractSessionMeta(raw);
+        // One entrypoint record per change keeps the list small on long files.
+        if (m && m.entrypoint) {
+          const key = `${m.sessionId}\u0000${m.entrypoint}`;
+          if (key === lastEntrypoint) return;
+          lastEntrypoint = key;
+        }
+        if (m) meta.push(m);
+      }
     });
     rl.on('close', () => settle(null));
   });
@@ -396,6 +616,9 @@ function dedupKey(e) {
  * @param {string[]} [opts.dirs]     Transcript roots (default: defaultProjectDirs()).
  * @param {number}   [opts.sinceMs]  mtime prefilter for discovery (perf only).
  * @param {object}   [opts.env]      env override for defaultProjectDirs.
+ * @param {boolean}  [opts.sessionMeta] also collect per-session label,
+ *                                   account uuid and entrypoint (off by
+ *                                   default; adds `sessionMeta` to the result).
  * @returns {Promise<{entries, filesScanned, candidatesTotal, skippedByMtime,
  *                    parseErrors, fileReadErrors, unreadableDirs, statFailures,
  *                    rootFailures,
@@ -433,7 +656,9 @@ async function loadEntries(opts) {
     throw err;
   }
 
-  const parsed = await mapPool(files, PARSE_CONCURRENCY, (f) => parseTranscriptFile(f.path));
+  const collectMeta = !!o.sessionMeta;
+  const parsed = await mapPool(files, PARSE_CONCURRENCY,
+    (f) => (collectMeta ? parseTranscriptFile(f.path, { sessionMeta: true }) : parseTranscriptFile(f.path)));
 
   const byKey = new Map();
   const unkeyed = [];
@@ -454,7 +679,7 @@ async function loadEntries(opts) {
   }
   const entries = [...byKey.values(), ...unkeyed].sort((a, b) => a.ts - b.ts);
   const totalBytes = files.reduce((s, f) => s + f.sizeBytes, 0);
-  return {
+  const result = {
     entries,
     filesScanned: files.length,
     candidatesTotal,
@@ -466,6 +691,35 @@ async function loadEntries(opts) {
     rootFailures,
     totalBytes,
   };
+  if (collectMeta) result.sessionMeta = mergeSessionMeta(files, parsed);
+  return result;
+}
+
+/**
+ * Merge per-file session metadata into sessionId -> { label, accounts[],
+ * entrypoints[] }. Files merge in mtime order and records in file order, so
+ * the newest label wins (a renamed session shows its latest name).
+ */
+function mergeSessionMeta(files, parsed) {
+  const order = files.map((f, i) => i).sort((a, b) => files[a].mtimeMs - files[b].mtimeMs);
+  const merged = new Map();
+  for (const i of order) {
+    for (const m of parsed[i].meta || []) {
+      let s = merged.get(m.sessionId);
+      if (!s) {
+        s = { label: null, accounts: new Set(), entrypoints: new Set() };
+        merged.set(m.sessionId, s);
+      }
+      if (m.label) s.label = m.label;
+      if (m.accountUuid) s.accounts.add(m.accountUuid);
+      if (m.entrypoint) s.entrypoints.add(m.entrypoint);
+    }
+  }
+  const out = Object.create(null);
+  for (const [sid, s] of merged) {
+    out[sid] = { label: s.label, accounts: [...s.accounts].sort(), entrypoints: [...s.entrypoints].sort() };
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -811,12 +1065,16 @@ module.exports = {
   HOUR_MS,
   DAY_MS,
   DEFAULT_BLOCK_HOURS,
+  PLAN_USAGE_STALE_MS,
   DEFAULT_PRICING_PATH,
   INVALID_MODEL,
+  resolvePlanUsagePath,
+  readPlanUsage,
   defaultProjectDirs,
   discoverTranscriptFiles,
   extractEntry,
   extractEntries,
+  extractSessionMeta,
   parseTranscriptFile,
   loadEntries,
   loadPricing,

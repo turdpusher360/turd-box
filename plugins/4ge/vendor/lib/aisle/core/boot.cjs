@@ -293,6 +293,12 @@ function boot(osContext, stateDir, sessionId) {
   let pendingConfig = null;
   let pendingHash = null;
   let integrityVerified = false;
+  // Unsigned-manifest label: manifestSigned = the HMAC check ran and passed;
+  // manifestHashesMatched = a manifest existed and every pinned hash matched,
+  // signed or not. Only the first earns integrityVerified; the second keeps the
+  // baseline-rebuild decision exactly as it was before the split.
+  let manifestSigned = false;
+  let manifestHashesMatched = false;
   let _appliedTiers = false;
 
   // Load upstream modules — validate CJS loadability (Step 1 check)
@@ -428,6 +434,14 @@ function boot(osContext, stateDir, sessionId) {
         return buildResult(bootState, steps, errors, warnings, startTime, null);
       }
 
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+        errors.push('Step 3 manifest is not an object — no pinned files to check');
+        steps['integrity'] = 'integrity-failed';
+        bootState = 'fail-closed';
+        emitSafe({ type: 'BOOT_STEP', step: 3, result: 'integrity-failed', reason: 'manifest-malformed' });
+        return buildResult(bootState, steps, errors, warnings, startTime, null);
+      }
+
       // P1-3 fix: verify HMAC signature before trusting manifest contents
       // pin-hooks.cjs stores signature at top level; manifest body = { ...manifest minus signature }
       // Pass stateDir so verifyManifest reads the correct per-project HMAC secret
@@ -440,11 +454,37 @@ function boot(osContext, stateDir, sessionId) {
           emitSafe({ type: 'BOOT_STEP', step: 3, result: 'integrity-failed', reason: 'hmac-invalid' });
           return buildResult(bootState, steps, errors, warnings, startTime, null);
         }
+        manifestSigned = true;
+      } else if (pinHooks.hasHmacSecret(stateDir)) {
+        // A missing, empty or falsy signature while this boot's state dir holds
+        // an HMAC secret: scripts/pin-hooks.cjs signs with the secret in this
+        // same derived project folder, so the signature was stripped. Fail closed.
+        errors.push('Step 3 manifest unsigned while an HMAC secret file exists — the signature was stripped, or the secret is empty');
+        steps['integrity'] = 'integrity-failed';
+        bootState = 'fail-closed';
+        emitSafe({ type: 'BOOT_STEP', step: 3, result: 'integrity-failed', reason: 'manifest-unsigned' });
+        return buildResult(bootState, steps, errors, warnings, startTime, null);
       }
+      // Unsigned manifest with no secret in this state dir: what pin-hooks.cjs
+      // writes before AISLE setup. Never "verified": the file hashes below are
+      // still checked (a mismatch still fails closed), but the label stays
+      // integrity-unverified.
 
       // P0-1 fix: manifest wraps file hashes under manifest.files (not top-level)
       // pin-hooks.cjs writes { generated, generator, project, fileCount, files: {...}, signature }
-      const filesToCheck = manifest.files || manifest;
+      // A manifest with no `files` key falls back to the flat (legacy) form.
+      const hasFilesKey = Object.prototype.hasOwnProperty.call(manifest, 'files');
+      const filesToCheck = hasFilesKey ? manifest.files : manifest;
+      if (!filesToCheck || typeof filesToCheck !== 'object' || Array.isArray(filesToCheck)
+        || Object.keys(filesToCheck).length === 0) {
+        // An empty or non-object file list would pass the hash loop with zero
+        // checks; it proves nothing, so it fails closed.
+        errors.push('Step 3 manifest has no pinned files — empty or non-object file list');
+        steps['integrity'] = 'integrity-failed';
+        bootState = 'fail-closed';
+        emitSafe({ type: 'BOOT_STEP', step: 3, result: 'integrity-failed', reason: 'manifest-files-invalid' });
+        return buildResult(bootState, steps, errors, warnings, startTime, null);
+      }
 
       // Verify files listed in manifest against current hashes
       let mismatch = false;
@@ -476,7 +516,12 @@ function boot(osContext, stateDir, sessionId) {
         return buildResult(bootState, steps, errors, warnings, startTime, null);
       }
 
-      integrityVerified = true;
+      manifestHashesMatched = true;
+      // Only an HMAC-verified manifest counts as verified.
+      integrityVerified = manifestSigned;
+      if (!manifestSigned) {
+        emitSafe({ type: 'BOOT_STEP', step: 3, result: 'integrity-unverified', reason: 'manifest-unsigned' });
+      }
     } else {
       // Manifest missing — T13 decoupling: warn, don't fail-closed
       warnings.push('hook-pins.json not found — skipping integrity verification');
@@ -489,27 +534,31 @@ function boot(osContext, stateDir, sessionId) {
     const activeConfig = pendingConfig;
 
     if (!integrityVerified) {
-      // T13 decoupling: missing manifest is a warning, not a degraded state.
+      // T13 decoupling: a missing manifest, or an unsigned one whose hashes
+      // matched, is a warning, not a degraded state.
       // boot.cjs header and Step 3 comment both say "warn, don't fail-closed".
       // Degraded is stronger than a warning — removing this line aligns code
       // with stated design intent (FIND-004 fix).
-      warnings.push('integrity-unverified: tiers applied without hook-pins manifest verification');
+      warnings.push(manifestHashesMatched
+        ? 'integrity-unverified: hook-pins manifest is unsigned; file hashes matched but the manifest is not authenticated'
+        : 'integrity-unverified: tiers applied without hook-pins manifest verification');
       steps['integrity'] = 'integrity-unverified';
     } else {
       steps['integrity'] = 'baseline-created';
     }
 
     // Hash files for baseline.
-    // Skip rebuild when integrity was unverified (no manifest) and the existing
-    // baseline is fresh (< 24h). Rehashing 400+ files costs ~1.5s per boot;
-    // without a manifest there is nothing to compare against, so incremental
-    // rebuilds on every cold boot add latency with no security benefit.
-    // When a manifest is present, always rebuild so the baseline stays current.
+    // Skip rebuild when there was no manifest (manifestHashesMatched false) and
+    // the existing baseline is fresh (< 24h). Rehashing 400+ files costs ~1.5s
+    // per boot; without a manifest there is nothing to compare against, so
+    // incremental rebuilds on every cold boot add latency with no security
+    // benefit. When a manifest is present and matched (signed or unsigned),
+    // always rebuild so the baseline stays current.
     const baselinesDir = path.join(stateDir, 'baselines');
     const baselinePath = path.join(baselinesDir, 'file-hashes.json');
     const BASELINE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
     let skipBaseline = false;
-    if (!integrityVerified && fs.existsSync(baselinePath)) {
+    if (!manifestHashesMatched && fs.existsSync(baselinePath)) {
       try {
         const stat = fs.statSync(baselinePath);
         if (Date.now() - stat.mtimeMs < BASELINE_TTL_MS) {

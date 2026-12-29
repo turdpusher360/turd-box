@@ -278,19 +278,39 @@ function readFreshReactive(stateDir, now) {
   return { event, ageMs };
 }
 
-function readFreshAnomaly(stateDir, now) {
-  const raw = readJsonSafe(path.join(stateDir, 'hud-last-anomaly.json'));
-  if (!raw || typeof raw !== 'object') return null;
-  const ts = tsMs(raw.updatedAt || raw.updated_at || raw.ts);
+function freshAnomalyRecord(rec, now) {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
+  const ts = tsMs(rec.updatedAt || rec.updated_at || rec.ts);
   if (!Number.isFinite(ts) || now - ts > ANOMALY_TTL_MS) return null;
-  const type = typeof raw.type === 'string' ? raw.type.trim() : '';
-  const reason = typeof raw.reason === 'string' ? raw.reason.replace(/\s+/g, ' ').trim() : '';
+  const type = typeof rec.type === 'string' ? rec.type.trim() : '';
+  const reason = typeof rec.reason === 'string' ? rec.reason.replace(/\s+/g, ' ').trim() : '';
   if (!type || !reason) return null;
   return {
     type,
     reason,
-    severity: raw.severity === 'critical' || raw.severity === 'flash' ? raw.severity : 'signal',
+    severity: rec.severity === 'critical' || rec.severity === 'flash' ? rec.severity : 'signal',
   };
+}
+
+// One file per project (hud-reactive recordAnomalyResult): each session's record
+// sits under sessions[<id>], cut to [A-Za-z0-9-] like the writer's key; an id-less
+// writer's record sits at the top level. The live session reads its own entry,
+// else the top-level record. A 2.11.14 top-level record stamped by another
+// session never renders here.
+function readFreshAnomaly(stateDir, now, sessionId) {
+  const raw = readJsonSafe(path.join(stateDir, 'hud-last-anomaly.json'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const sid = typeof sessionId === 'string' ? sessionId : '';
+  const key = sid.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+  const sessions = raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)
+    ? raw.sessions
+    : null;
+  if (key && sessions && Object.prototype.hasOwnProperty.call(sessions, key)) {
+    const own = freshAnomalyRecord(sessions[key], now);
+    if (own) return own;
+  }
+  if (sid && typeof raw.sessionId === 'string' && raw.sessionId && raw.sessionId !== sid) return null;
+  return freshAnomalyRecord(raw, now);
 }
 
 function readUsageState(stateDir, now) {
@@ -393,6 +413,11 @@ function sanitizeSessionId(sessionId) {
   return String(sessionId).replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64) || 'unknown';
 }
 
+// Per-session files under _runs/os/hud-x/ that this pruning removes once
+// UPTIME_ANCHOR_MAX_AGE_MS old: uptime anchors and per-session insight caches.
+// The shared insight-cache.json has no `-` after the name and is kept.
+const PER_SESSION_PREFIXES = ['uptime-', 'insight-cache-'];
+
 function pruneOldAnchors(dir, now) {
   let names;
   try {
@@ -401,7 +426,7 @@ function pruneOldAnchors(dir, now) {
     return;
   }
   for (const name of names) {
-    if (!name.startsWith('uptime-') || !name.endsWith('.json')) continue;
+    if (!PER_SESSION_PREFIXES.some(prefix => name.startsWith(prefix)) || !name.endsWith('.json')) continue;
     const p = path.join(dir, name);
     try {
       if (now - fs.statSync(p).mtimeMs > UPTIME_ANCHOR_MAX_AGE_MS) fs.unlinkSync(p);
@@ -462,21 +487,34 @@ function appendHistorySample(stateDir, { contextPct, sevenDayPct, fiveHourPct },
 }
 
 /** Companion message — direct read of the same file companion-state.cjs
- *  activeMessage() serves (require()ing that module costs ~110ms). */
-function readCompanionMessage(stateDir, now) {
+ *  activeMessage() serves (require()ing that module costs ~110ms). The
+ *  session's own slot (sessionMessages[<id>]; sanitizeSessionId is the same id
+ *  rule as companion-state sessionKey) first, then the unscoped slot. */
+function readCompanionMessage(stateDir, now, sessionId) {
   const raw = readJsonSafe(path.join(stateDir, '.companion-state.json'));
-  if (!raw || !raw.message || !raw.message.text) return null;
-  const age = now - (raw.message.at || 0);
-  if (age > (raw.message.ttl || 15000)) return null;
-  return { text: raw.message.text, tier: raw.message.tier || 'flash' };
+  if (!raw) return null;
+  const key = typeof sessionId === 'string' && sessionId ? sanitizeSessionId(sessionId) : '';
+  const slots = raw.sessionMessages && typeof raw.sessionMessages === 'object' ? raw.sessionMessages : null;
+  const own = key && slots && Object.prototype.hasOwnProperty.call(slots, key) ? slots[key] : null;
+  for (const msg of [own, raw.message]) {
+    if (!msg || !msg.text) continue;
+    if (now - (msg.at || 0) > (msg.ttl || 15000)) continue;
+    return { text: msg.text, tier: msg.tier || 'flash' };
+  }
+  return null;
 }
 
 // Insight bridge: companion-insights.getInsight costs ~50ms (require + rules
 // + memory cache), too hot for every 2s tick. GLANCE keeps a 60s cache file
 // and pays the expensive call on at most ~3% of ticks — p95 stays in budget.
-function readInsightCached(stateDir, vmish, now) {
+// With a session id the cache file and the insight rotation are that session's
+// own (insight-cache-<id>.json, same id rule as the uptime anchor); with no id
+// both stay shared, as before.
+function readInsightCached(stateDir, vmish, now, sessionId) {
   if (process.env.HUDX_NO_INSIGHT === '1') return null;
-  const cachePath = path.join(stateDir, 'hud-x', 'insight-cache.json');
+  const sid = typeof sessionId === 'string' && sessionId ? sessionId : '';
+  const cacheName = sid ? `insight-cache-${sanitizeSessionId(sid)}.json` : 'insight-cache.json';
+  const cachePath = path.join(stateDir, 'hud-x', cacheName);
   const cached = readJsonSafe(cachePath);
   if (cached && Number.isFinite(cached.at) && now - cached.at < INSIGHT_REFRESH_MS) {
     return typeof cached.text === 'string' && cached.text ? cached.text : null;
@@ -484,12 +522,15 @@ function readInsightCached(stateDir, vmish, now) {
   let text = null;
   try {
     const { getInsight } = require('../companion-insights.cjs');
-    const insight = getInsight(vmish);
+    const insight = sid ? getInsight(vmish, { sessionId: sid }) : getInsight(vmish);
     if (typeof insight === 'string') text = insight;
     else if (insight && typeof insight.text === 'string') text = insight.text;
   } catch { /* optional */ }
   try {
-    fs.mkdirSync(path.join(stateDir, 'hud-x'), { recursive: true });
+    const hudxDir = path.join(stateDir, 'hud-x');
+    fs.mkdirSync(hudxDir, { recursive: true });
+    // A session's first cache file prunes stale ones, as a new uptime anchor does.
+    if (sid && !fs.existsSync(cachePath)) pruneOldAnchors(hudxDir, now);
     fs.writeFileSync(cachePath, JSON.stringify({ at: now, text: text || '' }));
   } catch { /* best-effort */ }
   return text;
@@ -545,12 +586,12 @@ function buildViewModel({ cwd = process.cwd(), stateDir = null, stdin = null, no
   const sentinel = readSentinelState(dir, now);
   const rig = readRigContext(dir, now);
   const reactive = readFreshReactive(dir, now);
-  const anomaly = readFreshAnomaly(dir, now);
+  const anomaly = readFreshAnomaly(dir, now, stdin && stdin.session_id);
   const historyRaw = readJsonSafe(path.join(dir, 'hud-history.json'));
   const forgeSession = readForgeFresh(path.join(cwd, '.forge-session.json'), 'started', now);
   const forgeProgress = readForgeFresh(path.join(dir, 'forge-progress.json'), 'startedAt', now);
   const activeFlag = readJsonSafe(path.join(dir, 'hud-active.json'));
-  const message = readCompanionMessage(dir, now);
+  const message = readCompanionMessage(dir, now, stdin && stdin.session_id);
 
   // Harness stdin (authoritative) with disk fallbacks.
   const sessionId = (stdin && stdin.session_id) || meta.session_id || '';
@@ -686,7 +727,7 @@ function buildViewModel({ cwd = process.cwd(), stateDir = null, stdin = null, no
   if (!urgent) {
     if (uptime.uptimeMs < MOMENTUM_WINDOW_MS) vm.memory.lastSession = readMomentum(cwd);
     if (!message && !vm.forge.active && !reactive) {
-      vm.companion.insight = readInsightCached(dir, vm, now);
+      vm.companion.insight = readInsightCached(dir, vm, now, stdin && stdin.session_id);
     }
   }
 
@@ -913,14 +954,27 @@ function usageGauge(vm, kind, bp) {
   return `${paint.dim(label)} ${barBit}${fmtPct(pct)}${resetBit}`;
 }
 
+function formatPostureLabel(posture) {
+  return String(posture || '').replace(/_/g, ' ');
+}
+
+function paintPosture(posture, { dimAbundant = false } = {}) {
+  const label = formatPostureLabel(posture);
+  switch (posture) {
+    case 'ABUNDANT': return dimAbundant ? paint.dimFg(C.green, label) : paint.fg(C.green, label);
+    case 'WATCH': return paint.fg(C.amber, label);
+    case 'OVER_PACE': return paint.fg(C.red, label);
+    case 'AT_CAP': return paint.boldFg(C.red, label);
+    case 'UNKNOWN': return paint.dim(label);
+    default: return paint.fg(C.amber, label);
+  }
+}
+
 function rowGauges(vm, bp, width) {
   const sep = ` ${paint.dim(G.dot)} `;
   let row = [ctxGauge(vm, bp), usageGauge(vm, '7d', bp), usageGauge(vm, '5h', bp)].join(sep);
   if (bp === 'wide' && vm.usage.posture) {
-    const posture = vm.usage.posture === 'ABUNDANT'
-      ? paint.dimFg(C.green, vm.usage.posture)
-      : paint.fg(C.amber, vm.usage.posture);
-    row += `${sep}${posture}`;
+    row += `${sep}${paintPosture(vm.usage.posture, { dimAbundant: true })}`;
   }
   return fit(row, width, { padChar: PAD });
 }
@@ -1030,8 +1084,11 @@ function renderFull(vm, { cols = 100 } = {}) {
 
   const spark = sparkline(vm.context.history, 16);
   rows.push(`${label('CTX')}${gauge(vm.context.pct, 12)} ${fmtPct(vm.context.pct)}${trendGlyph(vm.context.trend)}${vm.context.totalLabel ? ` ${paint.dim(`of ${vm.context.totalLabel}`)}` : ''}${spark ? `  ${paint.dimFg(C.blue, spark)}` : ''}`);
+  const showProjected = vm.usage.posture !== 'AT_CAP'
+    && vm.usage.posture !== 'UNKNOWN'
+    && Number.isFinite(vm.usage.projected);
   const postureBit = vm.usage.posture
-    ? `  ${paint.dim('posture')} ${vm.usage.posture === 'ABUNDANT' ? paint.fg(C.green, vm.usage.posture) : paint.fg(C.amber, vm.usage.posture)}${Number.isFinite(vm.usage.projected) ? paint.dim(` → ${vm.usage.projected}%`) : ''}`
+    ? `  ${paint.dim('posture')} ${paintPosture(vm.usage.posture)}${showProjected ? paint.dim(` → ${vm.usage.projected}%`) : ''}`
     : '';
   rows.push(`${label('7D')}${gauge(vm.usage.sevenDayPct, 12)} ${fmtPct(vm.usage.sevenDayPct)}${vm.usage.sevenDayResetMs !== null ? ` ${paint.dim(`resets ${fmtCountdown(vm.usage.sevenDayResetMs)}`)}` : ''}${postureBit}`);
   rows.push(`${label('5H')}${gauge(vm.usage.fiveHourPct, 12)} ${fmtPct(vm.usage.fiveHourPct)}${vm.usage.fiveHourResetMs !== null ? ` ${paint.dim(`resets ${fmtCountdown(vm.usage.fiveHourResetMs)}`)}` : ''}`);
@@ -1149,13 +1206,14 @@ module.exports = {
   // §3 gather
   readJsonSafe, readFreshReactive, readFreshAnomaly, readUsageState, readSentinelState,
   readRigContext, readCapabilities, resolveUptime, appendHistorySample, readCompanionMessage,
-  readMomentum, UPTIME_ANCHOR_MAX_AGE_MS,
+  readMomentum, readInsightCached, UPTIME_ANCHOR_MAX_AGE_MS,
   // §4 view-model
   buildViewModel, shortModel, contextTrend,
   // §5 arbiter
   arbitrate, collectCandidates, resolveEyes, IDLE_RESTING_MS, IDLE_ASLEEP_MS, MOMENTUM_WINDOW_MS,
   // §6 render
   renderStatusline, renderFull, breakpoint, frameWidth, gauge, sparkline,
+  formatPostureLabel, paintPosture,
   rowVoice, rowGauges, rowShip, rowIdentity,
   // §7 cli
   parseArgs, detectCols, safeParse, STDIN_TIMEOUT_MS,

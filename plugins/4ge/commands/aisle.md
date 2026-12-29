@@ -1,6 +1,6 @@
 ---
 description: "[AISLE] AI Security Learning Environment -- security posture, scanning, and threat management"
-argument-hint: "'scan', 'report', 'health', 'quarantine', 'config', 'learn', or empty for posture summary"
+argument-hint: "[scan [<A-I>] | report | health | quarantine list|release <id>|undo-all | config [set <key> <value>] | learn <id> fp|tp | relocate] or empty for posture summary"
 paths: ["plugins/4ge/**", "lib/aisle/**", "lib/os/**", ".claude/**", "_runs/**"]
 ---
 
@@ -53,3 +53,13 @@ If AISLE state is `setup-required` (no aisle-config.json exists):
 
 If the AISLE capability is not registered (OS not booted or aisle.cjs not discovered),
 spawn `@opus-audit` with the `audit-security` skill for manual security review instead.
+
+## Next steps
+
+After the output, end with plain `Next:` lines. Put one runnable command on each line. Use only the lines that fit the result. Never end with a sign-off picker, and never ask the operator to approve the scan.
+
+- After the posture summary, `health` or the first-boot setup: write `Next: /4ge:aisle scan`. It runs every scan class, A to I.
+- A scan found something: write `Next: /4ge:aisle report`. It shows each finding with its id.
+- Items are in quarantine: write `Next: /4ge:aisle quarantine list`. It shows the held items.
+- Findings from the fallback review: write `Next: /4ge:fix <one finding>` for each one. The next `/4ge:outhouse` run lists it.
+- Never put `quarantine release`, `quarantine undo-all`, `learn` or `config set` on a `Next:` line. Each one changes the security state, so the operator types it.

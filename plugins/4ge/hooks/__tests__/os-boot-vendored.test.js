@@ -105,6 +105,14 @@ describe('plugin boot hook source contract', () => {
     expect(guardIdx).toBeLessThan(stdinIdx);
   });
 
+  // 2.11.15 fix 3: a full boot clears only the booting session's ring entries.
+  it('os-boot.cjs passes the boot session id to clearRing', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', 'os-boot.cjs'), 'utf8');
+    expect(src).toMatch(/clearRing\(stateDir, \{ sessionId: ringSessionId \}\)/);
+    expect(src).toMatch(/const ringSessionId = input && typeof input\.session_id === 'string' \? input\.session_id : '';/);
+    expect(src).not.toMatch(/clearRing\(stateDir\)/);
+  });
+
   it('os-boot.cjs has no hardcoded memory hub URL', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '..', 'os-boot.cjs'), 'utf8');
     expect(src).not.toContain('localhost:8091');

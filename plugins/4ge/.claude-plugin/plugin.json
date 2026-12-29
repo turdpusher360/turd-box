@@ -1,7 +1,7 @@
 {
   "name": "4ge",
-  "version": "2.11.12",
-  "description": "The production layer for Claude Code. 39 commands and 42 skills across 10 OS capabilities: multi-agent forge orchestration, 6-pass adversarial code review, AISLE security posture, persistent-memory support, systematic debugging, live HUD, and more.",
+  "version": "2.11.29",
+  "description": "The production layer for Claude Code. 41 commands and 42 skills across 11 OS capabilities: multi-agent forge orchestration, 6-pass adversarial code review, AISLE security posture, persistent-memory support, systematic debugging, live HUD, and more.",
   "author": {
     "name": "turdpusher360"
   },
@@ -45,7 +45,7 @@
     "forge": {
       "source": "./commands/forge.md",
       "description": "Multi-teammate orchestrator. Use /forge <task>, /forge resume, or /forge park.",
-      "argumentHint": "task description, 'resume', or 'park'"
+      "argumentHint": "<task description> | resume [<date>|<topic>] | park | sessions | history | layout <name> | layout list | why"
     },
     "dfe": {
       "source": "./commands/dfe.md",
@@ -54,13 +54,13 @@
     },
     "audit": {
       "source": "./commands/audit.md",
-      "description": "Run code quality audit — 70 checks across 10 domains.",
-      "argumentHint": "[quick] [full] [<domain>] or no args for interactive"
+      "description": "Code quality audit — quick checks, a review panel, one domain audit, or a full audit with one merged verdict.",
+      "argumentHint": "[quick | full | panel [<target>] | <domain>] or no args for interactive"
     },
     "aisle": {
       "source": "./commands/aisle.md",
       "description": "[AISLE] AI Security Learning Environment — security posture, scanning, and threat management.",
-      "argumentHint": "'scan', 'report', 'health', 'quarantine', 'config', 'learn', or empty for posture summary"
+      "argumentHint": "[scan [<A-I>] | report | health | quarantine list|release <id>|undo-all | config [set <key> <value>] | learn <id> fp|tp | relocate] or empty for posture summary"
     },
     "blueprint": {
       "source": "./commands/blueprint.md",
@@ -69,8 +69,8 @@
     },
     "help": {
       "source": "./commands/help.md",
-      "description": "4ge plugin glossary, command index, and usage guide.",
-      "argumentHint": "[command-name | hooks | skills] or empty for full index"
+      "description": "Front door to every 4ge hub menu, plus the glossary, command index, and usage guide.",
+      "argumentHint": "[command-name | hooks | skills] or empty for the front door menu"
     },
     "recall": {
       "source": "./commands/recall.md",
@@ -84,18 +84,18 @@
     },
     "secret": {
       "source": "./commands/secret.md",
-      "description": "Capture a secret to .env without crossing model context.",
-      "argumentHint": "<KEY=value> | <KEY> <value> | <token-with-recognized-prefix>"
+      "description": "Capture a secret to .env. While its hook runs, the model does not get it; Claude Code keeps a copy in its own files on this computer.",
+      "argumentHint": "[--file <path.env>] <KEY=value>  or  <KEY> <value>  or  <token-with-recognized-prefix>"
     },
     "superdupersecret": {
       "source": "./commands/superdupersecret.md",
-      "description": "Alias of /secret for secret capture without model-context exposure.",
-      "argumentHint": "<KEY=value> | <KEY> <value> | <token-with-recognized-prefix>"
+      "description": "Alias of /secret. While its hook runs, the model does not get the value; Claude Code keeps a copy in its own files on this computer.",
+      "argumentHint": "[--file <path.env>] <KEY=value>  or  <KEY> <value>  or  <token-with-recognized-prefix>"
     },
     "ship": {
       "source": "./commands/ship.md",
       "description": "Verify, commit, and push — full delivery pipeline.",
-      "argumentHint": "<message>"
+      "argumentHint": "[message | --no-push | --amend | (empty for menu)]"
     },
     "pr": {
       "source": "./commands/pr.md",
@@ -115,12 +115,12 @@
     "outhouse": {
       "source": "./commands/outhouse.md",
       "description": "Repository maintenance hub: health wizard, fix-collector, evolve, lint, blueprint, wizard suite. Use /outhouse for the menu or --quick for a fast score.",
-      "argumentHint": "[--quick] [--ci] [--auto-safe] [--preflight] [--report] [--dry-run] [--show-suppressed] [--research-depth <quick|standard|deep>] [--category <name>]"
+      "argumentHint": "[--quick] [--ci] [--auto-safe] [--preflight] [--report] [--dry-run] [--show-suppressed] [--research-depth <quick|standard|deep>] [--category <name>] | (empty for menu)"
     },
     "hud": {
       "source": "./commands/hud.md",
       "description": "Toggle or configure the OS HUD pane.",
-      "argumentHint": "[off | on | status | theme <name>]"
+      "argumentHint": "[off | on | status | setup | remove | theme <name> | face calm|lively|ok | zen [on|off] | messages all|major|off | dwell <seconds> | gemini | pane | substrate]"
     },
     "wizard": {
       "source": "./commands/wizard.md",
@@ -149,7 +149,8 @@
     },
     "evolve": {
       "source": "./commands/evolve.md",
-      "description": "Analyze usage telemetry and suggest config changes to evolve your .4ge/config.json."
+      "description": "Analyze usage telemetry and suggest config changes to evolve your .4ge/config.json.",
+      "argumentHint": "[--dry-run | --apply]"
     },
     "export": {
       "source": "./commands/export.md",
@@ -158,7 +159,8 @@
     },
     "lint": {
       "source": "./commands/lint.md",
-      "description": "Show rule follow-through rates and suggest demotions for under-followed rules."
+      "description": "Show rule follow-through rates and suggest demotions for under-followed rules.",
+      "argumentHint": "[--rule <name> | --suggest-demotions]"
     },
     "lounge": {
       "source": "./commands/lounge.md",
@@ -167,7 +169,7 @@
     "releases": {
       "source": "./commands/releases.md",
       "description": "Show recent release notes from shipped sessions.",
-      "argumentHint": "session number (e.g. 186) or 'all' for full list"
+      "argumentHint": "optional: session number (e.g. 186) or 'all' for full list"
     },
     "respawn": {
       "source": "./commands/respawn.md",
@@ -182,7 +184,7 @@
     "4ge": {
       "source": "./commands/4ge.md",
       "description": "4ge ecosystem — forge orchestration + OS operations.",
-      "argumentHint": "run <task> | resume | park | os | eject <type> <name> | adopt <type> <name>"
+      "argumentHint": "run <task> | resume | park | os [health|caps|scene] | eject <type> <name> | adopt <type> <name> | status | stats | trust [reset|set <level>] | wins | mode [code|review|ship|maintain] | board [history|refresh] | projections [advisory|auto-at-stop-lines] | (empty for menu)"
     },
     "substrate": {
       "source": "./commands/substrate.md",
@@ -196,38 +198,48 @@
     },
     "reconcile": {
       "source": "./commands/reconcile.md",
-      "description": "Fold handoffs into BACKLOG.md, re-surface gold mines, flag drift, archive stale _runs, and regenerate INDEX.md.",
+      "description": "Fold handoffs into BACKLOG.md, re-surface gold mines, flag drift, archive stale _runs, and regenerate INDEX.md. Stops and writes nothing when BACKLOG.md is a frozen snapshot, unless the repo lists live sources: then it runs a read-only digest and writes proposals only.",
       "argumentHint": "[repo-path] (defaults to cwd)"
     },
     "signoff": {
       "source": "./commands/signoff.md",
       "description": "Review and enrich the session cartridge before ending.",
-      "argumentHint": "[optional notes to include]"
+      "argumentHint": "[optional: specific notes to include in the cartridge]"
     },
     "tour": {
       "source": "./commands/tour.md",
       "description": "5-step guided walkthrough of the highest-value /4ge commands for new users.",
-      "argumentHint": "[--step N]"
+      "argumentHint": "[--step N] (jump to step N, 1-5)"
     },
     "design": {
       "source": "./commands/design.md",
       "description": "Contextual design assistant — wraps the design-suite skill (Visual/API/Data/System modes).",
-      "argumentHint": "[visual | api | data | system] or empty to auto-detect"
+      "argumentHint": "[visual|api|data|system] or describe what you're designing"
     },
     "onboard": {
       "source": "./commands/onboard.md",
       "description": "First-time repository onboarding scanner — wraps the repo-onboard skill.",
-      "argumentHint": "[path] or empty for cwd"
+      "argumentHint": "[path] — directory to scan, defaults to current working directory"
     },
     "ps": {
       "source": "./commands/ps.md",
       "description": "Read-only process dashboard — running agents, zombies, OS health.",
-      "argumentHint": ""
+      "argumentHint": "[--zombies] — show only zombie/stale candidates"
+    },
+    "board": {
+      "source": "./commands/board.md",
+      "description": "Draw this session's coloured status board on the terminal: the status-board side pane's file, drawn on the Bash canvas.",
+      "argumentHint": "[--plain | --json] [--sid <8 hex> | --file <path>] [--width <n>] [--root <dir>]"
+    },
+    "fleet": {
+      "source": "./commands/fleet.md",
+      "description": "Read-only fleet view for Claude Code, Codex, and agy sessions on this rig.",
+      "argumentHint": "[--width <20–200>]"
     },
     "usage": {
       "source": "./commands/usage.md",
-      "description": "Local usage/cost analytics from Claude Code transcripts — 5h billing blocks, burn rate, daily/monthly/session rollups, pre-dispatch gate. Costs are estimates.",
-      "argumentHint": "[blocks --active | daily | monthly | session | gate] [--breakdown] [--json]"
+      "description": "Usage screen — plan bars, Fable/Mythos share vs the 50% cap, runway, where the week went (role, account, model), daily sparkline; plus rollups and the burn gate. Costs are estimates.",
+      "argumentHint": "[screen | blocks --active | daily | monthly | session | gate] [--breakdown] [--json] [--state path]"
     },
     "recompile": {
       "source": "./commands/recompile.md",

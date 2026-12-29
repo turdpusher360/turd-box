@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // sonnet-overflow-guard.cjs — PreToolUse hook on Agent + Workflow.
 //
-// Blocks the recurring "Prompt is too long" / invalid_request overflow: a Sonnet-tier
-// (200K) agent tasked with output-heavy research (web/memory fetches, multi-source comb)
-// WITHOUT disk-first/bounded discipline accumulates raw fetched content past its window
-// and dies. Failure class: feedback_agent-output-overflow.
+// Advises on the old "Prompt is too long" / invalid_request overflow class: a Sonnet agent
+// tasked with output-heavy research (web/memory fetches, multi-source comb) WITHOUT
+// disk-first/bounded discipline accumulates raw fetched content in its window.
+// Failure class: feedback_agent-output-overflow, seen on the 200K Sonnet tier.
+//
+// WARN ONLY, as the project copy has been since 2026-11-26. The deny rested on a 200K
+// Sonnet window; Sonnet 5.5 has a 1M window, the same as the Opus tier the old fix text
+// sent work to. Disk-first discipline still keeps the window lean, so the guard keeps
+// naming it.
 //
 // Surfaces covered:
 //   - Agent tool: tool_input.model === 'sonnet' + tool_input.prompt
@@ -12,8 +17,9 @@
 //     agent(..., {model:'sonnet'}) probes doing WebFetch/comb). A hook cannot see a
 //     workflow's internal per-agent spawns, but scanning the submitted script text is enough.
 //
-// Tiered: DENY the clear combo (sonnet + heavy + no discipline);
-// WARN the soft combo (sonnet + heavy + discipline present). Escape: ALLOW_SONNET_HEAVY=1.
+// Tiered: ADVISE on the clear combo (sonnet + heavy + no discipline); NOTE the soft combo
+// (sonnet + heavy + discipline present). Neither blocks. ALLOW_SONNET_HEAVY=1 swaps the
+// advisory for a one-line bypass note.
 //
 // Dual-use: pure check(input) + standalone stdin entry (mirrors agent-mode-required.cjs).
 // Fail-open on bad JSON / timeout. No deps. <100ms.
@@ -46,22 +52,14 @@ function audit(entry) {
   } catch (_) { /* fail-safe: never block on an audit error */ }
 }
 
-function denyMsg(tool) {
+function advisoryMsg(tool) {
   return [
-    '[sonnet-overflow-guard] BLOCKED: Sonnet + output-heavy research without disk-first/bounded discipline.',
-    '',
-    'This is the "Prompt is too long" / invalid_request overflow class (feedback_agent-output-overflow):',
-    'a 200K-context Sonnet agent doing web/memory fetches or multi-source comb accumulates raw fetched',
-    'content past its window and dies.',
+    '[sonnet-overflow-guard] ADVISORY (allowed): Sonnet + output-heavy research without disk-first/bounded discipline.',
     '',
     'Detected in this ' + tool + " dispatch: model 'sonnet' + heavy-research markers, no disk-first/bounded discipline.",
-    '',
-    'Fix ONE of:',
-    "  - model: 'opus'  (1M context, absorbs heavy fetch/comb volume), OR",
-    '  - add disk-first + bounded discipline: write detail to _runs/, return only distilled findings,',
-    '    cap fetches (e.g. "<=6 sources, summarize then discard").',
-    '',
-    'Deliberate override: set ALLOW_SONNET_HEAVY=1 in the env.',
+    'Sonnet 5.5 has a 1M window, so this no longer blocks; raw fetched content still fills it.',
+    'Keep it lean: write detail to _runs/, return only distilled findings, cap fetches',
+    '(e.g. "<=6 sources, summarize then discard").',
     '',
   ].join('\n');
 }
@@ -73,8 +71,9 @@ function warnMsg(tool) {
 }
 
 /**
- * Pure check. Returns { deny, exitCode?, stderr?, warn?, stderrWarn? }.
- * deny=true -> PreToolUse block (exit 2 + stderr). warn=true -> allow + stderr note (exit 0).
+ * Pure check. Returns { deny, warn?, advisory?, stderrWarn? }; deny is always false.
+ * warn=true -> allow + stderr note (exit 0). advisory=true marks the undisciplined combo
+ * (audited as 'advise'; it was the deny before the warn-only change).
  */
 function check(input) {
   if (!input) return { deny: false };
@@ -100,7 +99,7 @@ function check(input) {
   if (readEnvFlag()) {
     return { deny: false, warn: true, stderrWarn: '[sonnet-overflow-guard] ALLOW_SONNET_HEAVY=1 - overflow guard bypassed for this ' + tool + ' dispatch.\n' };
   }
-  return { deny: true, exitCode: 2, stderr: denyMsg(tool) };
+  return { deny: false, warn: true, advisory: true, stderrWarn: advisoryMsg(tool) };
 }
 
 module.exports = { check };
@@ -115,18 +114,13 @@ if (require.main === module) {
     catch (_e) { process.exit(0); }
     // Precedence guard (os-guard.cjs): when the project wires its own
     // sonnet-overflow-guard via .claude/settings.json, that copy is
-    // authoritative — exit to avoid two PreToolUse copies both able to deny
-    // (divergent versions => unpredictable agent-spawn denials). stdin is
-    // fully drained here ('end' fired), so no pipe-hold zombie.
+    // authoritative — exit so the two copies never both write a note or an
+    // audit line for one spawn. stdin is fully drained here ('end' fired),
+    // so no pipe-hold zombie.
     if (input && isProjectManaged(input.cwd, 'sonnet-overflow-guard')) process.exit(0);
     const v = check(input);
-    if (v && v.deny) {
-      audit({ ts: new Date().toISOString(), tool: input.tool_name, decision: 'deny' });
-      if (v.stderr) process.stderr.write(v.stderr);
-      process.exit(v.exitCode || 2);
-    }
     if (v && v.warn) {
-      audit({ ts: new Date().toISOString(), tool: input.tool_name, decision: 'warn' });
+      audit({ ts: new Date().toISOString(), tool: input.tool_name, decision: v.advisory ? 'advise' : 'warn' });
       if (v.stderrWarn) process.stderr.write(v.stderrWarn);
     }
     process.exit(0);

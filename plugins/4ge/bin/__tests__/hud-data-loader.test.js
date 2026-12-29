@@ -1154,10 +1154,16 @@ describe('mergeHarnessStdin', () => {
     expect(state.session.contextPct).toBe(0);
   });
 
-  it('handles missing rate_limit sub-fields gracefully (defaults to 0)', () => {
+  it('keeps a tier with no used_percentage null, never a fake 0', () => {
     const state = makeBaseState();
     mergeHarnessStdin(state, { rate_limits: { five_hour: {}, seven_day: {} } });
-    expect(state.session.rateLimits).toEqual({ fiveHour: 0, sevenDay: 0, fiveHourResetsAt: null, sevenDayResetsAt: null });
+    expect(state.session.rateLimits).toEqual({ fiveHour: null, sevenDay: null, fiveHourResetsAt: null, sevenDayResetsAt: null });
+  });
+
+  it('keeps an absent five_hour window null when the stdin carries seven_day only', () => {
+    const state = makeBaseState();
+    mergeHarnessStdin(state, { rate_limits: { seven_day: { used_percentage: 6, resets_at: 1893456000 } } });
+    expect(state.session.rateLimits).toEqual({ fiveHour: null, sevenDay: 6, fiveHourResetsAt: null, sevenDayResetsAt: 1893456000 });
   });
 
   it('returns the same state reference (mutation in-place)', () => {

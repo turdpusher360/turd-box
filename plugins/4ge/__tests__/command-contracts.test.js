@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const pluginRoot = path.resolve(import.meta.dirname, '..');
@@ -120,6 +121,29 @@ describe('4ge command contracts', () => {
     expect(skill).not.toContain('Write findings to _runs/review/dfe-existence-$DATE.md using the Write tool');
   });
 
+  it('names the same accepted Opus ids in every served-model rule as the gate script (lane-770)', () => {
+    const { ACCEPTED_OPUS } = createRequire(import.meta.url)(path.join(repoRoot, 'scripts/checks/served-model-gate.cjs'));
+    const ruleLines = [
+      ['commands/dfe.md', 'The accepted Opus ids are'],
+      ['skills/dfe-review/SKILL.md', 'The accepted Opus ids are'],
+      ['skills/forge/SKILL.md', 'served-model gate (`/4ge:dfe` Step 4)'],
+    ].map(([file, marker]) => {
+      const lines = readPluginFile(file).split('\n').filter((line) => line.includes(marker));
+      expect(lines).toHaveLength(1);
+      return lines[0];
+    });
+    expect(ruleLines[0]).toBe(ruleLines[1]);
+    for (const line of ruleLines) {
+      const named = new Set(line.match(/`claude-opus-[a-z0-9-]+`/g).map((id) => id.replace(/`/g, '')));
+      named.delete('claude-opus-5'); // named only as the look-alike that is not accepted
+      expect([...named].sort()).toEqual([...ACCEPTED_OPUS].sort());
+      expect(line).toContain('one and the same accepted id');
+    }
+    // session-tasking names the ids that `opus` can stand for before a launch.
+    const tasking = readPluginFile('skills/session-tasking/SKILL.md').replace(/\s+/g, ' ');
+    expect(tasking).toContain(`for \`opus\` one of ${ACCEPTED_OPUS.map((id) => `\`${id}\``).join(' and ')}:`);
+  });
+
   it('names a model on every DFE Agent template and passes no mode (BL-260)', () => {
     const command = readPluginFile('commands/dfe.md');
     const skill = readPluginFile('skills/dfe-review/SKILL.md');
@@ -143,6 +167,69 @@ describe('4ge command contracts', () => {
       expect(command).not.toMatch(/invoke the wizard-engine skill/i);
       expect(command).toContain('Read `${CLAUDE_PLUGIN_ROOT}/skills/wizard-engine/SKILL.md` in full');
     }
+  });
+
+  it('starts design-suite, repo-onboard and reconcile by reading their SKILL.md, since each disables model invocation', () => {
+    const startPaths = [
+      ['design', 'design-suite'],
+      ['onboard', 'repo-onboard'],
+      ['reconcile', 'reconcile'],
+    ];
+
+    for (const [commandName, skillName] of startPaths) {
+      const skill = readPluginFile(`skills/${skillName}/SKILL.md`);
+      expect(skill).toMatch(/^disable-model-invocation: true$/m);
+
+      const command = readPluginFile(`commands/${commandName}.md`);
+      expect(command).not.toMatch(new RegExp(`invoke\\s+the\\s+\`?(?:4ge:)?${skillName}\`?\\s+skill`, 'i'));
+      expect(command).toContain(`Read \`\${CLAUDE_PLUGIN_ROOT}/skills/${skillName}/SKILL.md\` in full`);
+    }
+
+    // A file read returns the skill raw, so the command must say what the skill's own
+    // input slots mean. Each check holds only while the skill still carries the slot.
+    if (readPluginFile('skills/repo-onboard/SKILL.md').includes('$ARGUMENTS')) {
+      expect(readPluginFile('commands/onboard.md')).toContain('the `ARGUMENTS` placeholder means');
+    }
+    if (readPluginFile('skills/reconcile/SKILL.md').includes('REPO="${1:-$(pwd)}"')) {
+      expect(readPluginFile('commands/reconcile.md')).toContain('set `REPO` to the parsed repo path');
+    }
+  });
+
+  it('never tells the model to invoke a skill that disables model invocation', () => {
+    const commandNames = fs
+      .readdirSync(path.join(pluginRoot, 'commands'))
+      .filter((file) => file.endsWith('.md'))
+      .map((file) => file.slice(0, -'.md'.length));
+
+    // The flag is read from each skill's frontmatter, never from a list kept here.
+    const disabledSkills = new Set();
+    for (const dir of fs.readdirSync(path.join(pluginRoot, 'skills'))) {
+      const file = path.join(pluginRoot, 'skills', dir, 'SKILL.md');
+      if (!fs.existsSync(file)) continue;
+      const frontmatter = (fs.readFileSync(file, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
+      if (!/^disable-model-invocation: true$/m.test(frontmatter)) continue;
+      const declaredName = (frontmatter.match(/^name:\s*["']?([A-Za-z0-9-]+)["']?\s*$/m) || [])[1];
+      disabledSkills.add((declaredName || dir).toLowerCase());
+    }
+    // A scan that finds no commands or no disabled skill has lost its target: fail closed.
+    expect(commandNames.length).toBeGreaterThan(0);
+    expect(disabledSkills.has('wizard-engine')).toBe(true);
+
+    const offenders = [];
+    for (const commandName of commandNames) {
+      const lines = readPluginFile(`commands/${commandName}.md`).split(/\r?\n/);
+      lines.forEach((line, index) => {
+        for (const match of line.matchAll(/invoke\s+the\s+`?(?:4ge:)?([A-Za-z0-9-]+)`?\s+skill/gi)) {
+          const skillName = match[1].toLowerCase();
+          if (!disabledSkills.has(skillName)) continue;
+          // `4ge:<name>` reaches a same-named command, and that command reads the skill file.
+          // The hop only works from a different command: a command that names itself loops.
+          if (commandNames.includes(skillName) && skillName !== commandName) continue;
+          offenders.push(`commands/${commandName}.md:${index + 1} invokes ${skillName}`);
+        }
+      });
+    }
+    expect(offenders).toEqual([]);
   });
 
   it('keeps /dfe diagnostics mode packaged, fail-loud, and indexed', () => {
@@ -196,8 +283,8 @@ describe('4ge command contracts', () => {
   it('keeps /signoff cartridge writes parse-checked and atomic', () => {
     const command = readPluginFile('commands/signoff.md');
 
-    expect(command).toContain('JSON.parse(raw)');
-    expect(command).toContain('[signoff] invalid existing cartridge JSON');
+    expect(command).toContain('--print _runs/session-cartridge.json');
+    expect(command).not.toContain('process.stdout.write(raw)');
     expect(command).toContain('tmp="_runs/session-cartridge.json.$$.$RANDOM.tmp"');
     expect(command).toContain('JSON.parse(require(\'fs\').readFileSync(process.argv[1], \'utf8\'))');
     expect(command).toContain('mv "$tmp" _runs/session-cartridge.json');
@@ -212,6 +299,20 @@ describe('4ge command contracts', () => {
     expect(command).toContain('Always rebuild session-scoped fields from current live state');
     expect(command).toContain('Never preserve prior-session `git`, `modified_files`, `decisions`, or `tasks`');
     expect(command).not.toContain('preserve all fields from it and overwrite only `momentum`, `enriched`, and `enriched_at`');
+  });
+
+  it('/signoff stages the archives and the frame pickup, and runs the closeout check before the commit', () => {
+    const command = readPluginFile('commands/signoff.md');
+    expect(command).toContain('for f in _runs/.decisions.archive.jsonl _runs/.constraints.archive.jsonl _runs/tasking-archive.md; do');
+    expect(command).toContain('[ -f "$f" ] && [ ! -L "$f" ] && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && git add -- "$f"');
+    expect(command).toContain('PICKUP="_runs/HANDOFF-S${SN}-PICKUP.md"');
+    expect(command).not.toContain('gitignored archives');
+    const stage = command.indexOf('PICKUP=');
+    const check = command.indexOf('node scripts/closeout-check.cjs');
+    const commit = command.indexOf('timeout 120 git commit');
+    expect(stage).toBeGreaterThan(0);
+    expect(check).toBeGreaterThan(stage);
+    expect(commit).toBeGreaterThan(check);
   });
 });
 
@@ -237,6 +338,30 @@ describe('command-count surfaces derive from the manifest', () => {
     for (const name of PRO_GATED) {
       expect(manifest.commands[name], `PRO_GATED entry "${name}" missing from manifest`).toBeDefined();
     }
+  });
+
+  // The public count gate (manifest-integrity) reads the first "<n> commands" in
+  // each manifest and compares it with the command files on disk. Nothing here
+  // read the two root manifests, so both said 40 while the disk had 41.
+  it('the root manifests name the number of command files on disk', () => {
+    const onDisk = fs
+      .readdirSync(path.join(pluginRoot, 'commands'))
+      .filter((name) => name.endsWith('.md')).length;
+    expect(onDisk, 'no command files were found').toBeGreaterThan(0);
+
+    const readRoot = (relativePath) => JSON.parse(fs.readFileSync(path.join(repoRoot, relativePath), 'utf8'));
+    const descriptions = {
+      '.claude-plugin/plugin.json': readRoot('.claude-plugin/plugin.json').description,
+      '.claude-plugin/marketplace.json': readRoot('.claude-plugin/marketplace.json').plugins[0].description,
+    };
+    const claimed = Object.fromEntries(
+      Object.entries(descriptions).map(([file, text]) => [file, Number(/(\d+)\s+commands/.exec(text)?.[1])]),
+    );
+
+    expect(claimed, `command files on disk: ${onDisk}`).toEqual({
+      '.claude-plugin/plugin.json': onDisk,
+      '.claude-plugin/marketplace.json': onDisk,
+    });
   });
 });
 
@@ -291,5 +416,88 @@ describe('/usage installed-path contract', () => {
     const command = readPluginFile('commands/usage.md');
     expect(command).toContain('node "${CLAUDE_PLUGIN_ROOT}/bin/usage.cjs" $ARGUMENTS');
     expect(command).not.toContain('node ${CLAUDE_PLUGIN_ROOT}/bin/usage.cjs $ARGUMENTS');
+  });
+});
+
+// Capability-survey row 3 (2026-11-17): a bare /4ge:audit asks what to review and how deep.
+// master-auditor carries no Agent and no AskUserQuestion tool, so a bare call that hands
+// straight to it can neither ask nor fan out. Relationship checks only: no pinned counts.
+describe('/audit bare front door', () => {
+  const command = readPluginFile('commands/audit.md');
+
+  function bareSection() {
+    const start = command.search(/^## Bare call/m);
+    if (start < 0) return '';
+    const rest = command.slice(start + 1);
+    const next = rest.search(/^## /m);
+    return next < 0 ? rest : rest.slice(0, next);
+  }
+
+  function askBlocks(section) {
+    return section
+      .split(/^### Ask: /m)
+      .slice(1)
+      .map((chunk) => {
+        const [question, ...lines] = chunk.split('\n');
+        const options = lines
+          .filter((l) => l.startsWith('- '))
+          .map((l) => {
+            const text = l.slice(2);
+            const colon = text.indexOf(': ');
+            return { label: colon < 0 ? text : text.slice(0, colon), text };
+          });
+        return { question, options };
+      });
+  }
+
+  function tableRow(pattern) {
+    return command.split('\n').find((l) => l.startsWith(`| ${pattern} |`)) ?? '';
+  }
+
+  it('routes the empty call to a bare-call section, not to master-auditor', () => {
+    const row = tableRow('(empty)');
+    expect(row).not.toBe('');
+    expect(row).not.toMatch(/master-auditor/);
+    expect(row).toMatch(/Bare call/);
+    // no instruction may send an "interactive" run to the synthesis agent
+    for (const line of command.split('\n')) {
+      if (/master-auditor/.test(line)) expect(line).not.toMatch(/interactive/i);
+    }
+  });
+
+  it('routes a <domain> call to a domain auditor, never straight to master-auditor', () => {
+    const row = tableRow('`<domain>`');
+    expect(row).not.toBe('');
+    expect(row).not.toMatch(/master-auditor/);
+  });
+
+  it('asks what to review and how deep with native pickers', () => {
+    const section = bareSection();
+    expect(section).not.toBe('');
+    expect(section).toMatch(/AskUserQuestion/);
+    const questions = askBlocks(section).map((b) => b.question);
+    expect(questions.some((q) => /what should i review/i.test(q))).toBe(true);
+    expect(questions.some((q) => /how deep/i.test(q))).toBe(true);
+    expect(command).toMatch(/Delivery rule \(HARD\)/);
+  });
+
+  it('gives every picker 2-4 options, the recommended one first, and a Warning on each', () => {
+    const blocks = askBlocks(bareSection());
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    for (const { question, options } of blocks) {
+      expect(options.length, question).toBeGreaterThanOrEqual(2);
+      expect(options.length, question).toBeLessThanOrEqual(4);
+      expect(options[0].label, question).toMatch(/\(Recommended\)$/);
+      for (const opt of options.slice(1)) expect(opt.label, question).not.toMatch(/Recommended/);
+      for (const opt of options) expect(opt.text, `${question}: ${opt.label}`).toMatch(/Warning: \S/);
+    }
+  });
+
+  it('has the lead fan out the domain auditors before master-auditor merges', () => {
+    const full = command.slice(command.search(/^## Full run/m));
+    expect(command.search(/^## Full run/m)).toBeGreaterThan(-1);
+    expect(full).toMatch(/SINGLE Agent tool block/);
+    expect(full.indexOf('opus-audit')).toBeGreaterThan(-1);
+    expect(full.indexOf('opus-audit')).toBeLessThan(full.indexOf('master-auditor'));
   });
 });

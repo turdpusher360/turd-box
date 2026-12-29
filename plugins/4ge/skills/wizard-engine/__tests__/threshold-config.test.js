@@ -246,10 +246,35 @@ describe('config resolution: project overrides deep-merge over defaults', () => 
     const staleVerified = resolved.find((e) => e.id === 'stale_verified');
     expect(staleVerified.stale_days).toBe(30);
 
-    // missing_maxturns should be unchanged
-    const base = baseEntries.find((e) => e.id === 'missing_maxturns');
-    const after = resolved.find((e) => e.id === 'missing_maxturns');
+    // placeholder_values should be unchanged
+    const base = baseEntries.find((e) => e.id === 'placeholder_values');
+    const after = resolved.find((e) => e.id === 'placeholder_values');
     expect(after.points).toBe(base.points);
+  });
+});
+
+// Ruling G7 (operator 2026-10-05) removed agent maxTurns caps, and AGENTS.md
+// bars invented turn limits. A threshold or a proposed fix that docks an agent
+// for lacking maxTurns would push the caps back in. This block fails if one returns.
+describe('no maxTurns deduction (G7)', () => {
+  const TURN_CAP = /max[\s_-]?turns/i;
+
+  it('no threshold names maxTurns in its id or description', () => {
+    const hits = [];
+    for (const [cat, def] of Object.entries(defaults.categories)) {
+      for (const t of def.thresholds) {
+        if (TURN_CAP.test(`${t.id} ${t.description || ''}`)) hits.push(`${cat}.${t.id}`);
+      }
+    }
+    expect(hits, hits.join(', ')).toEqual([]);
+  });
+
+  it('the outhouse mode and the output examples do not score or propose maxTurns', () => {
+    for (const rel of ['../modes/outhouse.md', '../references/output-format.md']) {
+      const lines = readFileSync(resolve(__dirname, rel), 'utf-8').split(/\r?\n/);
+      const hits = lines.flatMap((l, i) => (TURN_CAP.test(l) ? [`${rel}:${i + 1}`] : []));
+      expect(hits, hits.join(', ')).toEqual([]);
+    }
   });
 });
 

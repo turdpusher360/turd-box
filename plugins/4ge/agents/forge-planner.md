@@ -10,13 +10,13 @@ skills:
 memory: project
 
 scope: forge
-priority: P1
+priority: high
 ---
 
 ## Dev-Memory MCP (Deferred Tools)
 
 MCP tools are deferred -- load before use:
-1. ToolSearch query: "select:mcp__dev-memory__memory_search"
+1. ToolSearch query: "select:mcp__dev-memory__memory_search,mcp__dev-memory__memory_store"
 2. Then call mcp__dev-memory__memory_search with payload: {"query": "...", "limit": 5}
 
 ## Role

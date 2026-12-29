@@ -1,9 +1,9 @@
 // lib/dfe/call-graph.cjs
 'use strict';
 
-const ts = require('typescript');
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadTypeScript, capabilityResult, typescriptInfo, exitCodeFor } = require('./typescript-loader.cjs');
 
 const DEFAULT_DEPTH = 5;
 
@@ -47,14 +47,15 @@ function loadSanitizers() {
 /**
  * Parse a source file and extract function-to-function call relationships.
  * @param {string} filePath
+ * @param {Object} ts - TypeScript compiler API (from loadTypeScript)
  * @returns {Object} { functions: Map<name, {params, line, calls}>, requireMap: Map<alias, resolvedPath> }
  */
-function parseFileCalls(filePath) {
+function parseFileCalls(filePath, ts) {
   let source;
   try {
     source = fs.readFileSync(filePath, 'utf8');
   } catch {
-    return { functions: new Map(), requireMap: new Map() };
+    return { functions: new Map(), requireMap: new Map(), readFailed: true };
   }
 
   const ext = path.extname(filePath);
@@ -136,14 +137,18 @@ function resolveRelative(fromFile, specifier) {
  * @param {string} opts.entry - Entry file path
  * @param {number} [opts.depth] - Max traversal depth
  * @param {string} [opts.trace] - Specific function to trace
- * @returns {Object} Call graph { nodes, edges, truncated, max_depth_reached }
+ * @param {string} [opts.projectDir] - Project whose TypeScript is used (default: cwd)
+ * @returns {Object} Call graph { nodes, edges, truncated, max_depth_reached }, or a structured unavailable/error result
  */
 function buildGraph(opts) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
+  const ts = loaded.ts;
   const maxDepth = opts.depth !== undefined ? opts.depth : DEFAULT_DEPTH;
   const entryPath = path.resolve(opts.entry);
 
   if (!fs.existsSync(entryPath)) {
-    return { error: `entry file not found: ${entryPath}`, nodes: [], edges: [], truncated: false, max_depth_reached: 0 };
+    return { status: 'error', error: `entry file not found: ${entryPath}`, nodes: [], edges: [], truncated: false, max_depth_reached: 0 };
   }
 
   const nodes = [];
@@ -151,6 +156,7 @@ function buildGraph(opts) {
   const visited = new Set();
   let maxReached = 0;
   let wasTruncated = false;
+  let entryUnreadable = false;
 
   function processFile(filePath, depth) {
     if (depth > maxDepth) {
@@ -161,7 +167,11 @@ function buildGraph(opts) {
     visited.add(filePath);
     if (depth > maxReached) maxReached = depth;
 
-    const { functions, requireMap } = parseFileCalls(filePath);
+    const { functions, requireMap, readFailed } = parseFileCalls(filePath, ts);
+    if (readFailed && depth === 0) {
+      entryUnreadable = true;
+      return;
+    }
     const base = path.basename(filePath);
 
     for (const [name, fn] of functions) {
@@ -188,7 +198,13 @@ function buildGraph(opts) {
 
   processFile(entryPath, 0);
 
+  if (entryUnreadable) {
+    return { status: 'error', error: `entry file could not be read: ${entryPath}`, nodes: [], edges: [], truncated: false, max_depth_reached: 0 };
+  }
+
   return {
+    status: 'ok',
+    typescript: typescriptInfo(loaded),
     nodes,
     edges,
     truncated: wasTruncated,
@@ -202,15 +218,19 @@ function buildGraph(opts) {
  * @param {string} opts.entry - File path
  * @param {string} opts.taintParam - Parameter name to trace
  * @param {string} opts.traceFunction - Function containing the parameter
- * @returns {Object} Taint analysis result
+ * @param {string} [opts.projectDir] - Project whose TypeScript is used (default: cwd)
+ * @returns {Object} Taint analysis result, or a structured unavailable/error result
  */
 function taintAnalysis(opts) {
+  const loaded = loadTypeScript(opts.projectDir);
+  if (!loaded.ok) return capabilityResult(loaded);
+  const ts = loaded.ts;
   const entryPath = path.resolve(opts.entry);
   const sinks = loadSinks();
   const sanitizers = loadSanitizers();
 
   if (!fs.existsSync(entryPath)) {
-    return { error: `entry file not found: ${entryPath}`, tainted_paths: [] };
+    return { status: 'error', error: `entry file not found: ${entryPath}`, tainted_paths: [] };
   }
 
   // Build a flat set of all sink function names
@@ -226,11 +246,11 @@ function taintAnalysis(opts) {
   // Build a set of sanitizer function names
   const sanitizerMap = new Map(sanitizers.filter((s) => s.cleans && s.cleans.length > 0).map((s) => [s.function, s.cleans]));
 
-  const { functions } = parseFileCalls(entryPath);
+  const { functions } = parseFileCalls(entryPath, ts);
   const targetFn = functions.get(opts.traceFunction);
 
   if (!targetFn) {
-    return { error: `function '${opts.traceFunction}' not found in ${entryPath}`, tainted_paths: [] };
+    return { status: 'error', error: `function '${opts.traceFunction}' not found in ${entryPath}`, tainted_paths: [] };
   }
 
   // Simple intra-procedural taint tracking
@@ -241,7 +261,7 @@ function taintAnalysis(opts) {
   try {
     source = fs.readFileSync(entryPath, 'utf8');
   } catch {
-    return { error: `read failed: ${entryPath}`, tainted_paths: [] };
+    return { status: 'error', error: `read failed: ${entryPath}`, tainted_paths: [] };
   }
 
   const ext = path.extname(entryPath);
@@ -259,7 +279,7 @@ function taintAnalysis(opts) {
   ts.forEachChild(sf, findFn);
 
   if (!fnNode) {
-    return { error: `function node '${opts.traceFunction}' not found`, tainted_paths: [] };
+    return { status: 'error', error: `function node '${opts.traceFunction}' not found`, tainted_paths: [] };
   }
 
   function getLine(node) {
@@ -336,7 +356,7 @@ function taintAnalysis(opts) {
     ts.forEachChild(fnNode.body, walkTaint);
   }
 
-  return { tainted_paths: taintedPaths };
+  return { status: 'ok', typescript: typescriptInfo(loaded), tainted_paths: taintedPaths };
 }
 
 // CLI entry point
@@ -348,20 +368,31 @@ if (require.main === module) {
     if (args[i] === '--depth' && args[i + 1]) opts.depth = parseInt(args[++i], 10);
     if (args[i] === '--trace' && args[i + 1]) opts.trace = args[++i];
     if (args[i] === '--taint' && args[i + 1]) opts.taintParam = args[++i];
+    if (args[i] === '--project') {
+      if (!args[i + 1] || args[i + 1].startsWith('--')) {
+        process.stderr.write('--project requires a directory\nUsage: node call-graph.cjs --entry <file> [--depth 3] [--trace <fn>] [--taint <param>] [--project <dir>]\n');
+        process.exit(1);
+      }
+      opts.projectDir = path.resolve(args[++i]);
+    }
   }
 
   if (!opts.entry) {
-    process.stderr.write('Usage: node call-graph.cjs --entry <file> [--depth 3] [--trace <fn>] [--taint <param>]\n');
+    process.stderr.write('Usage: node call-graph.cjs --entry <file> [--depth 3] [--trace <fn>] [--taint <param>] [--project <dir>]\n');
     process.exit(1);
   }
 
-  if (opts.taintParam && opts.trace) {
-    const result = taintAnalysis({ entry: opts.entry, taintParam: opts.taintParam, traceFunction: opts.trace });
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-  } else {
-    const result = buildGraph(opts);
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  let result;
+  try {
+    result = opts.taintParam && opts.trace
+      ? taintAnalysis({ entry: opts.entry, taintParam: opts.taintParam, traceFunction: opts.trace, projectDir: opts.projectDir })
+      : buildGraph(opts);
+  } catch (err) {
+    process.stderr.write(`${err.stack || err.message}\n`);
+    result = { status: 'error', reason: `call-graph failed: ${err.message}` };
   }
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  process.exitCode = exitCodeFor(result);
 }
 
 module.exports = { buildGraph, taintAnalysis, loadSinks, loadSanitizers };

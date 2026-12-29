@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -8,12 +9,50 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const _require = createRequire(import.meta.url);
 
 const PALETTE_PATH = path.resolve(__dirname, '../hud-palette.cjs');
+const TREE_THEME_FILE = path.resolve(__dirname, '../../.data/theme.json');
 
 // Load the module fresh (clears require cache + in-memory theme state)
 function requireFresh() {
   delete _require.cache[_require.resolve(PALETTE_PATH)];
   return _require(PALETTE_PATH);
 }
+
+// Every test here writes and deletes THEME_FILE. Point it at a temp file for
+// the whole file, so no test touches plugins/4ge/.data/theme.json: other test
+// files' child processes read that file at load (BL-1031), and in the main
+// checkout it holds the operator's saved theme. The `.data` subdirectory does
+// not exist yet, so setTheme() still has to create it.
+let themeRoot;
+let savedThemeFile;
+beforeAll(() => {
+  themeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-theme-persistence-'));
+  savedThemeFile = process.env.FORGE_HUD_THEME_FILE;
+  process.env.FORGE_HUD_THEME_FILE = path.join(themeRoot, '.data', 'theme.json');
+});
+afterAll(() => {
+  if (savedThemeFile === undefined) delete process.env.FORGE_HUD_THEME_FILE;
+  else process.env.FORGE_HUD_THEME_FILE = savedThemeFile;
+  delete _require.cache[_require.resolve(PALETTE_PATH)];
+  fs.rmSync(themeRoot, { recursive: true, force: true });
+});
+
+describe('THEME_FILE', () => {
+  it('is the file FORGE_HUD_THEME_FILE names when it is set', () => {
+    const { THEME_FILE } = requireFresh();
+    expect(THEME_FILE).toBe(path.join(themeRoot, '.data', 'theme.json'));
+  });
+
+  it('falls back to plugins/4ge/.data/theme.json when FORGE_HUD_THEME_FILE is unset', () => {
+    const set = process.env.FORGE_HUD_THEME_FILE;
+    delete process.env.FORGE_HUD_THEME_FILE;
+    try {
+      // Reads the path only; nothing here writes or deletes the tree file.
+      expect(requireFresh().THEME_FILE).toBe(TREE_THEME_FILE);
+    } finally {
+      process.env.FORGE_HUD_THEME_FILE = set;
+    }
+  });
+});
 
 describe('PRESET_NAMES', () => {
   it('contains all 7 built-in presets', () => {

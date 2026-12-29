@@ -14,9 +14,12 @@ const { colorize } = require('./hud-palette.cjs');
 
 // Model-specific resting face (W5 T5.1): healthy idle shows the model's signature look.
 const MODEL_FACE = {
+  'claude-fable-5-2':    { expr: 'determined', color: 'accent' },  // Fable 5.2: on the ask list since 2026-11-10
   'claude-fable-5-1':    { expr: 'determined', color: 'accent' },  // Fable 5.1: operator target since CC 2.1.257
   'claude-fable-5':      { expr: 'determined', color: 'accent' },  // Mythos-class flagship
+  'claude-mythos-5-2':   { expr: 'determined', color: 'accent' },  // Mythos 5.2: same tier as Fable 5.2
   'claude-mythos-5-1':   { expr: 'determined', color: 'accent' },  // Mythos 5.1 follows the Fable treatment
+  'claude-opus-5-6':     { expr: 'determined', color: 'accent' },  // Opus 5.6: added in CC 2.1.354, 1M
   'claude-opus-5-5':     { expr: 'determined', color: 'accent' },  // Opus 5.5: default Opus since CC 2.1.280
   'claude-opus-5':       { expr: 'determined', color: 'accent' },
   'claude-opus-4-8':     { expr: 'determined', color: 'accent' },
@@ -24,8 +27,10 @@ const MODEL_FACE = {
   'claude-opus-4-6':     { expr: 'determined', color: 'accent' },
   'claude-opus-4-6[1m]': { expr: 'determined', color: 'accent' },
   'claude-sonnet-4-6':   { expr: 'thinking',    color: 'accent' },
+  'claude-sonnet-5-6':   { expr: 'thinking',   color: 'accent' },  // Sonnet 5.6: added in CC 2.1.354, 1M
   'claude-sonnet-5-5':   { expr: 'thinking',    color: 'accent' },  // Sonnet 5.5: default Sonnet on the Anthropic API since CC 2.1.284, 1M
   'claude-sonnet-5':     { expr: 'thinking',    color: 'accent' },  // Sonnet 5: adaptive thinking, 1M
+  'claude-haiku-5-5':    { expr: 'sleepy',     color: 'muted' },  // Haiku 5.5: the only Haiku in use
   'claude-haiku-4-5':    { expr: 'sleepy',     color: 'muted' },
 };
 

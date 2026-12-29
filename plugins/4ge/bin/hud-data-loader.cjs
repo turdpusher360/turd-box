@@ -177,7 +177,7 @@ function normalizeAnomalyState(raw) {
   const severity = raw.severity === 'critical' || raw.severity === 'flash'
     ? raw.severity
     : 'signal';
-  return {
+  const state = {
     type,
     severity,
     reason,
@@ -186,16 +186,49 @@ function normalizeAnomalyState(raw) {
       ? raw.updatedAt
       : (typeof raw.updated_at === 'string' ? raw.updated_at : ''),
   };
+  // hud-reactive stamps the writing session (recordAnomalyResult); keep the stamp
+  // so applySessionIsolation can drop another session's record. An id-less record
+  // (an older or id-less writer) keeps its original shape and stays visible.
+  if (typeof raw.sessionId === 'string' && raw.sessionId) state.sessionId = raw.sessionId;
+  return state;
 }
 
-function readFreshAnomalyState(filePath, now = Date.now()) {
-  const raw = readFreshJson(filePath, {
-    ttlMs: ANOMALY_TTL_MS,
-    timestampKeys: ['updatedAt', 'updated_at', 'ts'],
-    fallback: null,
-    now,
-  });
-  return normalizeAnomalyState(raw);
+// hud-reactive keeps the key rule in step (anomalySessionKey): UUIDs pass
+// unchanged; anything else is cut to [A-Za-z0-9-], 64 chars.
+function anomalySessionKey(sessionId) {
+  if (typeof sessionId !== 'string') return '';
+  return sessionId.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+}
+
+function freshAnomalyRecord(rec, now) {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
+  let ts = NaN;
+  for (const k of ['updatedAt', 'updated_at', 'ts']) {
+    ts = timestampMs(rec[k]);
+    if (Number.isFinite(ts)) break;
+  }
+  if (!Number.isFinite(ts) || now - ts > ANOMALY_TTL_MS) return null;
+  return rec;
+}
+
+// hud-last-anomaly.json holds each session's record under `sessions[<id>]`,
+// and the record of a writer with no session id at the top level. A reader
+// with a live session id gets that session's record, else the top-level one;
+// a reader with no id gets the top-level one. A 2.11.14 file (one top-level
+// record, stamped with sessionId) still reads, and applySessionIsolation
+// drops it when another session stamped it.
+function readFreshAnomalyState(filePath, now = Date.now(), sessionId) {
+  const raw = readJsonSafe(filePath);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const key = anomalySessionKey(sessionId);
+  const sessions = raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)
+    ? raw.sessions
+    : null;
+  if (key && sessions && Object.prototype.hasOwnProperty.call(sessions, key)) {
+    const own = normalizeAnomalyState(freshAnomalyRecord(sessions[key], now));
+    if (own) return own;
+  }
+  return normalizeAnomalyState(freshAnomalyRecord(raw, now));
 }
 
 function normalizeVramState(raw) {
@@ -800,7 +833,10 @@ function loadHudData(opts = {}) {
   const forgeSession = readFreshForgeSession(path.join(cwd, '.forge-session.json'));
   const forgeProgress = readFreshForgeProgress(path.join(stateDir, 'forge-progress.json'));
   const reactive = readFreshReactiveState(path.join(stateDir, 'hud-last-reactive.json'));
-  const anomaly = readFreshAnomalyState(path.join(stateDir, 'hud-last-anomaly.json'));
+  // A statusline caller passes its live session id (opts.sessionId) and gets that
+  // session's anomaly record; fleet and full HUD callers pass none.
+  const anomaly = readFreshAnomalyState(path.join(stateDir, 'hud-last-anomaly.json'), Date.now(),
+    typeof opts.sessionId === 'string' ? opts.sessionId : undefined);
   const vram = readFreshVramState(path.join(stateDir, 'vram-cache.json'));
   const processes = readFreshReaperState(path.join(stateDir, 'reaper-log.jsonl'));
   const hudHistory = readFreshHudHistory(path.join(stateDir, 'hud-history.json'));
@@ -1011,14 +1047,18 @@ function mergeHarnessStdin(state, harness) {
     // mapped into the input/cache token fields: row 3 of the statusline shows
     // the last response's output tokens only, and the context size is read once,
     // as row 1's `◈ %` (operator report 2026-09-28; HUD-STANDARDS 1.6.3).
-    // `total_input_tokens` still drives `remainingTokens` below.
-    if (typeof cw.remaining_tokens === 'number') {
-      state.session.remainingTokens = cw.remaining_tokens;
+    // Cumulative input is not resident context and cannot determine the remainder.
+    const remainingTokens = finiteNonNegative(cw.remaining_tokens);
+    if (remainingTokens !== null) {
+      state.session.remainingTokens = remainingTokens;
     } else if (windowSize !== null && windowSize > 0) {
-      if (typeof cw.total_input_tokens === 'number') {
-        state.session.remainingTokens = Math.max(0, windowSize - cw.total_input_tokens);
-      } else if (typeof cw.remaining_percentage === 'number') {
-        state.session.remainingTokens = Math.max(0, Math.round(windowSize * cw.remaining_percentage / 100));
+      const remainingPct = finiteNonNegative(cw.remaining_percentage);
+      const usedPct = finiteNonNegative(cw.used_percentage);
+      const pctLeft = remainingPct ?? (usedPct === null ? null : 100 - usedPct);
+      if (pctLeft !== null) {
+        state.session.remainingTokens = Math.max(0, Math.round(windowSize * pctLeft / 100));
+      } else if (derivedContext && !derivedContext.approx) {
+        state.session.remainingTokens = Math.max(0, windowSize - derivedContext.tokens);
       }
     }
   }
@@ -1027,8 +1067,9 @@ function mergeHarnessStdin(state, harness) {
   if (harness.rate_limits) {
     const rl = harness.rate_limits;
     includeHistoryRate = true;
-    // The history records only the tiers this stdin carried; the row-1 figures below
-    // keep their defaulted 0.
+    // The history records only the tiers this stdin carried, and the row figures
+    // below keep an absent tier null: Claude Code omits a window it does not have
+    // (a plan with no 5h limit sends seven_day alone), so 0 would be a false reading.
     historyRateTiers = {
       fiveHour: !!(rl.five_hour && typeof rl.five_hour.used_percentage === 'number'),
       sevenDay: !!(rl.seven_day && typeof rl.seven_day.used_percentage === 'number'),
@@ -1037,11 +1078,11 @@ function mergeHarnessStdin(state, harness) {
       fiveHour:
         (rl.five_hour && typeof rl.five_hour.used_percentage === 'number')
           ? rl.five_hour.used_percentage
-          : 0,
+          : null,
       sevenDay:
         (rl.seven_day && typeof rl.seven_day.used_percentage === 'number')
           ? rl.seven_day.used_percentage
-          : 0,
+          : null,
       fiveHourResetsAt: (rl.five_hour && rl.five_hour.resets_at) || null,
       sevenDayResetsAt: (rl.seven_day && rl.seven_day.resets_at) || null,
     };
@@ -1051,6 +1092,8 @@ function mergeHarnessStdin(state, harness) {
   if (harness.session_id) {
     state.session.id = harness.session_id;
   }
+  // Session name (CC 2.1.x stdin `session_name`; go-claude names it `<role>-S<N>`).
+  if (typeof harness.session_name === 'string') state.session.sessionName = harness.session_name;
 
   // Cost — total USD and breakdown
   if (harness.cost) {
@@ -1221,6 +1264,16 @@ function applySessionIsolation(rawState, { stateDir, liveSessionId, stdin = null
       rawState.session.contextPct = 0;  // foreign estimate; live value arrives via stdin only
       rawState.session.contextLabel = 'est.';
     }
+  }
+
+  // --- anomaly slice ---------------------------------------------------------------
+  // hud-last-anomaly.json is one file per project. readFreshAnomalyState already
+  // picks the live session's own entry; this drops a 2.11.14 top-level record that
+  // another session stamped. An unstamped record stays (its writer had no session id).
+  const anomaly = rawState.anomaly;
+  if (anomaly && typeof anomaly === 'object' && typeof anomaly.sessionId === 'string'
+      && anomaly.sessionId && anomaly.sessionId !== iso.liveSessionId && !iso.selfFork) {
+    rawState.anomaly = null;
   }
 
   // --- rig slice -----------------------------------------------------------------

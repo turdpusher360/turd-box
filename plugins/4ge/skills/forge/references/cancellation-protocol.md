@@ -10,7 +10,7 @@ Triggered by: user request at a natural boundary, or context approaching limits.
 2. Wait for teammates to report (timeout: 60 seconds)
 3. Collect partial results from `_runs/`
 4. Write forge state to checkpoint: `_runs/{date}/forge-state-{slug}.json`
-5. Triple-write: TASKING.md + memory_store + HANDOFF.md
+5. Triple-write: TASKING.md + memory_store + the per-session handoff `_runs/HANDOFF-S{session}.md` ({session} = the session number, not the phase number below; append, never replace, never the root `HANDOFF.md`)
 6. Delete `.forge-session.json`
 7. Clean up heartbeat and retry files
 8. Report: "Forge session '{slug}' gracefully cancelled at Phase {N}. {X}/{Y} tasks complete. Resume with `/forge resume`."

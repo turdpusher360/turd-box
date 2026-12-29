@@ -23,28 +23,52 @@ function adoptComponent(name, type, projectRoot) {
   const record = ejData[key];
   let deleteWarning = '';
 
-  if (record && record.dest) {
-    // Containment: verify dest resolves inside projectRoot before any fs operation
-    const resolvedDest = path.resolve(record.dest);
-    if (!resolvedDest.startsWith(path.resolve(projectRoot) + path.sep)) {
-      return { ok: false, message: `Manifest dest escapes project root: ${record.dest}` };
-    }
+  // A record with no usable dest is refused and kept, so nothing is cleared
+  // without knowing what to remove.
+  if (!record || typeof record.dest !== 'string' || record.dest === '') {
+    return { ok: false, message: `Refusing to adopt ${type} "${name}": its manifest record has no valid dest path. The record is kept.` };
+  }
 
-    try {
-      if (type === 'skill') {
-        const skillDir = path.dirname(record.dest);
-        const stat = fs.lstatSync(skillDir);
-        if (stat.isSymbolicLink()) {
-          fs.unlinkSync(skillDir);
-        } else if (stat.isDirectory()) {
-          fs.rmSync(skillDir, { recursive: true });
-        }
-      } else {
-        if (fs.existsSync(record.dest)) fs.unlinkSync(record.dest);
-      }
-    } catch (err) {
-      deleteWarning = ` Warning: local file cleanup failed (${err.message}). Remove manually.`;
+  // Eject records a skill's dest as <root>/.claude/skills/<name>/SKILL.md and
+  // copies the whole folder, so adopt removes the folder that holds dest.
+  // Every check below runs on that removal target, before any fs call.
+  const root = path.resolve(projectRoot);
+  const skillsRoot = path.join(root, '.claude', 'skills');
+  const resolvedDest = path.resolve(root, record.dest);
+  const target = type === 'skill' ? path.dirname(resolvedDest) : resolvedDest;
+
+  if (!target.startsWith(root + path.sep)) {
+    return { ok: false, message: `Manifest dest escapes project root: ${record.dest}` };
+  }
+  // Floor: never the project root, .claude or .claude/skills itself.
+  if (target === path.join(root, '.claude') || target === skillsRoot) {
+    return { ok: false, message: `Refusing to remove ${target}: manifest dest ${record.dest} points at a protected folder.` };
+  }
+  // A skill record may remove only its own folder: <root>/.claude/skills/<name>.
+  if (type === 'skill') {
+    if (name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+      return { ok: false, message: `Refusing to adopt skill "${name}": a skill name must be one folder name.` };
     }
+    const ownDir = path.join(skillsRoot, name);
+    if (target !== ownDir) {
+      return { ok: false, message: `Refusing to remove ${target}: skill "${name}" may remove only its own folder ${ownDir}.` };
+    }
+  }
+
+  try {
+    if (type === 'skill') {
+      const skillDir = target;
+      const stat = fs.lstatSync(skillDir);
+      if (stat.isSymbolicLink()) {
+        fs.unlinkSync(skillDir);
+      } else if (stat.isDirectory()) {
+        fs.rmSync(skillDir, { recursive: true });
+      }
+    } else {
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    }
+  } catch (err) {
+    deleteWarning = ` Warning: local file cleanup failed (${err.message}). Remove manually.`;
   }
 
   // Clear from manifest
