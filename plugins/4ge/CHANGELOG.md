@@ -3,6 +3,27 @@
 All notable public changes to the 4ge Claude Code plugin are documented here.
 Versions follow Semantic Versioning.
 
+## [2.11.31] - 2026-12-30
+
+`/4ge:respawn` and `bin/context-phoenix-cli.cjs` now run from the plugin's own vendored extractor without project hooks, validate CLI arguments before writing, and strip hidden-channel Unicode across the full generated document.
+
+### Fixed
+- `/4ge:respawn` and `bin/context-phoenix-cli.cjs` now load the vendored extractor (`vendor/lib/dcd-extract.cjs`) and decision reader (`vendor/lib/decision-record.cjs`) shipped with the plugin instead of requiring the project's own `.claude/hooks/`. Without decision files, the document falls back to recent Git commits when available; outside Git it reports the branch and working-tree state as unknown.
+- `/4ge:respawn dry-run` prints the decision chain without creating folders or writing files. A normal run creates `_runs/` if needed and writes `_runs/decision-chain-latest.md` via `_runs/decision-chain-latest.md.tmp.<pid>`, without writing a copy into `.claude/rules/`. A missing text cleaner or a failed save stops the command with an error instead of reporting success.
+- `bin/context-phoenix-cli.cjs` prints usage on `--help` (with at most one folder argument) and exits with an error without writing files on unknown `-`-prefixed flags, more than one folder argument, or missing or non-directory project paths.
+- Decision chain output now passes the full generated document and its `branch` and `phase` metadata through `lib/substrate-sanitize.cjs`, stripping its five hidden-channel Unicode ranges across Git, file, task, session, and decision/constraint text (ASCII C0 control characters are stripped only from JSONL string values; joined emoji and emoji variation marks are simplified in the output).
+- The public tests exercise the shipped plugin directly and name the missing source files or optional packages when a comparison can only run in the development checkout. The native Mod tests use Claude's test kit.
+- In the development checkout, `scripts/sync-plugin-os.cjs` now checks static relative `require()` paths in relocated vendored files without adding an implicit `.cjs` suffix and accepts an optional trailing comma before `)`.
+
+## [2.11.30] - 2026-12-29
+
+Three hooks now record failures and sessions with the right numbers.
+
+### Fixed
+- `rubber-duck-debugger.cjs` wrote each failed tool call to `_runs/tool-failures.jsonl` a second time when the project has its own failure tracker (`post-tool-failure-tracker.cjs`) in `.claude/settings.json`. It now only reads the file there. In a project without that tracker it still writes one row. It also reads only the last five minutes of the file, not the whole history.
+- `feedback-queue-capture.cjs` takes the exit code from the first line of the error, so the field is no longer empty for Bash failures. A command that only names a `.cjs` file is no longer filed as a hook crash. Commands that start with `cd <folder> &&` are grouped by the command after it, not all under `cd`.
+- `telemetry-session.cjs` counts the tools and agents of each turn once. Before, every second turn wrote no row, and the rows that it wrote held the counts of the whole session with the time of one turn.
+
 ## [2.11.29] - 2026-12-29
 
 The plugin now names the real number of commands, and the vendored `pin-hooks.cjs` can compare its files with the signed list without writing a new list.

@@ -4,12 +4,8 @@
 /**
  * Telemetry session hook — wired to both SessionStart and Stop events.
  *
- * Disambiguation strategy: a temp file marker in os.tmpdir() keyed by session_id.
- * - If marker does NOT exist: this is SessionStart — create telemetry entry and write marker.
- * - If marker EXISTS: this is Stop — read entry, finalize, persist, remove marker.
- *
- * This avoids needing a separate event field in stdin (hooks receive the same
- * BaseHookInput schema regardless of event type).
+ * Stop fires after every turn. The first interval starts at SessionStart;
+ * subsequent intervals begin at the preceding Stop, not at session origin.
  */
 
 if (require.main === module) {
@@ -24,58 +20,51 @@ if (require.main === module) {
     const { createSessionEntry, finalizeSession } = require(path.join(_pluginRoot, 'lib', 'telemetry-collector.cjs'));
 
     const data = await readStdinJson();
-    const cwd = data.cwd || process.cwd();
-    const sessionId = data.session_id || 'unknown';
+    const cwd = data?.cwd || process.cwd();
+    const sessionId = data?.session_id;
+    if (typeof sessionId !== 'string' || !sessionId || /[/\\]/.test(sessionId)) return;
     const tmpPath = path.join(os.tmpdir(), `4ge-telemetry-${sessionId}.json`);
+    const event = data.hook_event_name;
+    if (event === 'SessionStart' || (!event && !fs.existsSync(tmpPath))) {
+      fs.writeFileSync(tmpPath, JSON.stringify(createSessionEntry(sessionId, cwd)));
+      return;
+    }
+    if (event && event !== 'Stop') return;
 
-    if (fs.existsSync(tmpPath)) {
-      // Marker present: Stop event fired — finalize and clean up
+    const marker = JSON.parse(fs.readFileSync(tmpPath, 'utf8'));
+    if (marker.session_id !== sessionId) return;
+    const entry = createSessionEntry(sessionId, marker.cwd || cwd);
+    entry.started_at = marker.ended_at || marker.started_at;
+    const start = Date.parse(entry.started_at);
+    const end = Date.now();
+    if (!Number.isFinite(start) || start > end) return;
+
+    // Only parse candidate lines and never carry totals across intervals.
+    function* intervalRows(file) {
       try {
-        const entry = JSON.parse(fs.readFileSync(tmpPath, 'utf8'));
-        // Fix: tools_used/agents_spawned/total_tool_calls were empty in 100% of rows
-        // (entry created at SessionStart, never accumulated). Backfill from this session's
-        // slice of the existing logs before finalize derives the totals.
-        try {
-          const root = entry.cwd || cwd;
-          const spawnsPath = path.join(root, '_runs', 'subagent-spawns.jsonl');
-          if (fs.existsSync(spawnsPath)) {
-            const agents = new Set();
-            for (const line of fs.readFileSync(spawnsPath, 'utf8').split('\n')) {
-              if (!line) continue;
-              let r; try { r = JSON.parse(line); } catch { continue; }
-              if (r.session === sessionId && r.agent) agents.add(r.agent);
-            }
-            entry.agents_spawned = [...agents];
-          }
-          const ledgerPath = path.join(root, '_runs', 'os', 'resource-ledger.jsonl');
-          if (fs.existsSync(ledgerPath)) {
-            const tools = {};
-            for (const line of fs.readFileSync(ledgerPath, 'utf8').split('\n')) {
-              if (!line) continue;
-              let r; try { r = JSON.parse(line); } catch { continue; }
-              if (r.sid === sessionId && r.event === 'tool') {
-                const t = r.tool || '(unknown)';
-                tools[t] = (tools[t] || 0) + 1;
-              }
-            }
-            entry.tools_used = tools;
-          }
-        } catch { /* backfill best-effort; finalize still records the session */ }
-        finalizeSession(entry);
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // best effort cleanup
-      }
-    } else {
-      // No marker: SessionStart fired — create entry and write marker
-      const entry = createSessionEntry(sessionId, cwd);
-      try {
-        fs.writeFileSync(tmpPath, JSON.stringify(entry));
-      } catch {
-        // best effort
-      }
+        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+          if (!line.includes(sessionId)) continue;
+          let row;
+          try { row = JSON.parse(line); } catch { continue; }
+          const ts = Date.parse(row?.ts);
+          if (ts >= start && ts <= end) yield row;
+        }
+      } catch { /* missing or unreadable source — best effort */ }
+    }
+    const runs = path.join(entry.cwd, '_runs');
+    const agents = new Set();
+    for (const row of intervalRows(path.join(runs, 'subagent-spawns.jsonl'))) {
+      if (row.session === sessionId && row.agent) agents.add(row.agent);
+    }
+    entry.agents_spawned = [...agents];
+    for (const row of intervalRows(path.join(runs, 'os', 'resource-ledger.jsonl'))) {
+      if (row.sid !== sessionId || row.event !== 'tool') continue;
+      const tool = row.tool || '(unknown)';
+      entry.tools_used[tool] = (entry.tools_used[tool] || 0) + 1;
     }
 
+    finalizeSession(entry);
+    fs.writeFileSync(tmpPath, JSON.stringify(entry));
     process.exit(0);
-  })();
+  })().catch(() => process.exit(0));
 }

@@ -26,8 +26,7 @@ describe('context-phoenix compact()', () => {
 
   beforeEach(() => {
     tmpDir = makeTmpDir();
-    // context-phoenix loads dcd-extract.cjs which calls git; we can safely let
-    // it fall back to empty strings for git commands (no git repo in tmpDir).
+    // The standalone extractor reports unknown Git state outside a repository.
   });
 
   afterEach(() => {
@@ -61,7 +60,8 @@ describe('context-phoenix compact()', () => {
   });
 
   it('defaults projectRoot to process.cwd() when opts omitted', () => {
-    // Should not throw; will use real cwd which is a valid git repo
+    vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
     expect(() => compact()).not.toThrow();
+    expect(fs.existsSync(path.join(tmpDir, '_runs', 'decision-chain-latest.md'))).toBe(true);
   });
 });

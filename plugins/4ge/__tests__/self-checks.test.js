@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MARKER = '> Consolidated card (S536 row D):';
@@ -32,7 +33,7 @@ const LS_ALL_RUNS = /\bls\s+_runs\/?(\s|$)/;
 
 describe('self-check skills: four identical copies', () => {
   for (const name of ['session-audit', 'repo-hygiene']) {
-    it(`${name}: every copy has the same body`, () => {
+    repoTest(...copies(name))(`${name}: every copy has the same body`, () => {
       const [first, ...rest] = copies(name);
       for (const rel of rest) expect(body(rel), rel).toBe(body(first));
     });
@@ -46,15 +47,22 @@ describe('session-audit reads this session records, not all of _runs/', () => {
     expect(text).not.toContain('claude-verified-');
   });
 
-  it('reads the verification marker the commit gate writes', () => {
+  repoTest('.claude/hooks/superpowers-remind.cjs')('reads the verification marker the commit gate writes', () => {
     expect(read('.claude/hooks/superpowers-remind.cjs')).toContain('blueprint-verified-');
+  });
+
+  it('the plugin names the verification marker', () => {
     expect(text).toContain('blueprint-verified-');
   });
 
-  it('reads the edited-files and memory records the hooks write', () => {
-    expect(read('.claude/hooks/track-session-files.cjs')).toContain("sessionPath('session-files'");
-    expect(read('.claude/hooks/memory-store-marker.cjs')).toContain("sessionPath('memory-stored'");
-    expect(read('lib/hook-utils.cjs')).toContain("path.join(cwd, '_runs', 'os', '.session')");
+  repoTest('.claude/hooks/track-session-files.cjs', '.claude/hooks/memory-store-marker.cjs', 'lib/hook-utils.cjs')(
+    'reads the edited-files and memory records the hooks write', () => {
+      expect(read('.claude/hooks/track-session-files.cjs')).toContain("sessionPath('session-files'");
+      expect(read('.claude/hooks/memory-store-marker.cjs')).toContain("sessionPath('memory-stored'");
+      expect(read('lib/hook-utils.cjs')).toContain("path.join(cwd, '_runs', 'os', '.session')");
+    });
+
+  it('the plugin names the edited-files and memory records', () => {
     expect(text).toContain('_runs/os/.session/claude-session-files-');
     expect(text).toContain('_runs/os/.session/claude-memory-stored-');
   });

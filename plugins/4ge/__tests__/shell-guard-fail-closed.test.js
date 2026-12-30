@@ -8,10 +8,11 @@
  * different protocols: Codex blocks via PreToolUse deny JSON; Gemini uses a JSON
  * { decision: "deny" } payload on exit 0.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..', '..'); // repository root
@@ -33,6 +34,7 @@ function expectCodexDenied(result) {
 }
 
 describe('Codex shell-guard fail-closed (explicit deny JSON)', () => {
+  const it = repoTest('.codex/hooks/shell-guard.cjs');
   it('fails closed on malformed JSON', () => {
     expectCodexDenied(run(codexGuard, 'not valid json'));
   });
@@ -45,6 +47,7 @@ describe('Codex shell-guard fail-closed (explicit deny JSON)', () => {
 });
 
 describe('Gemini shell-guard fail-closed (JSON decision + exit 0)', () => {
+  const it = repoTest('.gemini/hooks/shell-guard.cjs');
   it('fails closed (decision: deny) on malformed JSON', () => {
     const r = run(geminiGuard, 'not valid json');
     expect(r.status).toBe(0);

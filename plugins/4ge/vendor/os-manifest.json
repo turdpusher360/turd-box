@@ -1,5 +1,11 @@
 {
   "files": {
+    ".claude/hooks/checks/dcd-extract.cjs": {
+      "target": "lib/dcd-extract.cjs",
+      "sourceSha256": "2949981419477946b612d204fc26cd5ebbe25341604c374c2c89753f7196afcf",
+      "vendoredSha256": "84c89a25b480eb60bcc6e98f32c59ce1a5f9d03cda1d09602d17d8ed53760908",
+      "transformed": true
+    },
     "lib/aisle/.gitignore": {
       "sourceSha256": "051f52b7c0fb350f7e8e5cd2e6aceb85e7cf198ff9062f9b52959eac14209671",
       "vendoredSha256": "051f52b7c0fb350f7e8e5cd2e6aceb85e7cf198ff9062f9b52959eac14209671",
@@ -304,6 +310,11 @@
       "sourceSha256": "75b09183f0abb954275850ce511e5689b03d7ec71d8c67578664436be513734e",
       "vendoredSha256": "2e05a036165871f932d3bdf625a3f61966aa4dacdfd62142b05548041763be68",
       "transformed": true
+    },
+    "lib/decision-record.cjs": {
+      "sourceSha256": "b73e59049c19c2170508df453e22b707c3bbcbcd0a278d609d128e7b8b186e95",
+      "vendoredSha256": "b73e59049c19c2170508df453e22b707c3bbcbcd0a278d609d128e7b8b186e95",
+      "transformed": false
     },
     "lib/fast-git.cjs": {
       "sourceSha256": "caca1e83a529e97aa35e494759bbf079c0ac88544d1a1916b720f46cb44226e7",

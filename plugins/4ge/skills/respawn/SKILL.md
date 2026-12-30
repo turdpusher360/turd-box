@@ -20,21 +20,20 @@ Extract the Decision Chain Document (DCD) from the current session and prepare a
 
 ## Step 1: Extract DCD
 
-Run the extraction module to capture the current decision chain:
+Run exactly one command from the project directory. For `dry-run` run only
+the preview, show the DCD and stop without writing or giving a respawn command:
 
 ```bash
-node -e "
-const { extractDCD, writeDCD } = require('./.claude/hooks/checks/dcd-extract.cjs');
-const result = extractDCD({ cwd: process.cwd(), trigger: 'respawn' });
-writeDCD(process.cwd(), result.content);
-const meta = result.metadata;
-console.log('[Context Respawn] DCD extracted:');
-console.log('  Branch: ' + meta.branch);
-console.log('  Phase: ' + (meta.phase || '(none)'));
-console.log('  Decisions: ' + meta.decisionCount);
-console.log('  Constraints: ' + meta.constraintCount);
-console.log('  Active files: ' + meta.fileCount);
-"
+node "${CLAUDE_PLUGIN_ROOT}/bin/context-phoenix-cli.cjs" --respawn --dry-run
+```
+
+With no arguments, create `_runs/` if needed and write only
+`_runs/decision-chain-latest.md` via `_runs/decision-chain-latest.md.tmp.<pid>`.
+Report the branch, phase, decision, constraint and active file counts from the metadata.
+Do not run the save command for any other argument. If the command fails, report the error and stop.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/bin/context-phoenix-cli.cjs" --respawn
 ```
 
 ## Step 2: Verify DCD Content
@@ -46,7 +45,7 @@ cat _runs/decision-chain-latest.md
 ```
 
 Verify it contains:
-- YAML frontmatter with `description`, `type: session`, `paths: ["**"]`
+- YAML frontmatter with `description` and `type: session`
 - Active files section
 - Decisions section with rationale
 - Next action
@@ -65,10 +64,6 @@ Option A (manual):
 
 Option B (cswap):
   cswap respawn
-
-Option C (continue here):
-  The DCD is also at .claude/rules/_decision-chain.md and will
-  survive the next auto-compact event automatically.
 
 NOTE: After the new session starts, run /reload-plugins to ensure
 all plugin commands load (custom marketplace plugins may not resolve

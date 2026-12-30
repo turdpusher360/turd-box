@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { repoFile, repoTest } from './repo-fixture.js';
 
 // Stale-claims guard (capability-survey row 9, part 2). Plugin copy kept saying
 // "70 checks across 10 domains", "10 OS capabilities", "grouped by tier",
@@ -15,7 +16,9 @@ const pluginRoot = path.resolve(import.meta.dirname, '..');
 const repoRoot = path.resolve(pluginRoot, '../..');
 const read = (rel) => fs.readFileSync(path.join(pluginRoot, rel), 'utf8');
 const manifest = JSON.parse(read('.claude-plugin/plugin.json'));
-const vocabulary = fs.readFileSync(path.join(repoRoot, 'docs/reference/plugin-vocabulary.md'), 'utf8');
+const vocabPath = 'docs/reference/plugin-vocabulary.md';
+const vocabulary = repoFile(vocabPath) ? fs.readFileSync(path.join(repoRoot, vocabPath), 'utf8') : undefined;
+const vocabTest = repoTest(vocabPath);
 
 // Copy surfaces this guard owns.
 const copy = {
@@ -72,11 +75,12 @@ describe('counts in plugin copy equal the counts on disk', () => {
   });
 
   for (const [where, text] of Object.entries(copy)) {
-    it(`${where}: every "<n> skills" claim equals skills/*/SKILL.md`, () => {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where}: every "<n> skills" claim equals skills/*/SKILL.md`, () => {
       const wrong = countsClaimed(text, 'skills').filter((n) => n !== skillCount);
       expect(wrong).toEqual([]);
     });
-    it(`${where}: every "<n> OS capabilities" claim equals the vendored capabilities`, () => {
+    check(`${where}: every "<n> OS capabilities" claim equals the vendored capabilities`, () => {
       const wrong = countsClaimed(text, '(?:OS )?capabilities').filter((n) => n !== capabilityCount);
       expect(wrong).toEqual([]);
     });
@@ -88,17 +92,21 @@ describe('/audit copy claims no check or domain count', () => {
   // lives in commands/audit.md, so the copy describes the routes instead.
   // "<n> domain passes" is the DFE pass count, checked against commands/dfe.md below.
   for (const [where, text] of Object.entries(copy)) {
-    it(`${where}`, () => {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where}`, () => {
       expect(countsClaimed(text, 'checks?|domains?(?![\\s-]+pass)')).toEqual([]);
     });
   }
 
-  it('the tour and vocabulary describe quick as the three tools the quick row runs', () => {
+  it('the tour describes the three tools the quick row runs', () => {
     const quickRow = read('commands/audit.md').split('\n').find((l) => l.startsWith('| `quick` |'));
     expect(quickRow).toBeDefined();
     for (const tool of ['tsc', 'eslint', 'vitest']) expect(quickRow).toContain(tool);
     const tourAudit = copy['commands/tour.md'].split('/4ge:audit quick')[1].split('\n').slice(0, 2).join(' ');
     expect(tourAudit.toLowerCase()).toMatch(/typecheck, lint and tests/);
+  });
+
+  vocabTest('the vocabulary names the three quick tools', () => {
     const workflow = vocabEntry('audit');
     for (const cmd of ['npx tsc --noEmit', 'npx eslint .', 'npx vitest run']) expect(workflow).toContain(cmd);
   });
@@ -121,21 +129,27 @@ describe('/help is the front door, not a tiered index', () => {
 
   it('the help description and the copy that sends readers to /help name the front door', () => {
     expect(frontmatterField('commands/help.md', 'description')).toMatch(/front door/i);
-    expect(vocabEntry('help')).toMatch(/front door/i);
     const helpRow = copy['README.md'].split('\n').find((l) => l.startsWith('| `/help` |'));
     expect(helpRow).toMatch(/front door/i);
     const tourHelp = copy['commands/tour.md'].split('Run:  /4ge:help')[1].split('\n\n')[0];
     expect(tourHelp).toMatch(/front door/i);
   });
 
-  it('the index is sorted by name, so no copy says it is grouped by tier', () => {
-    expect(read('commands/help.md')).toMatch(/Sort alphabetically by command name/);
-    for (const [where, text] of Object.entries(copy)) {
-      expect(text, where).not.toMatch(/grouped by tier/i);
-    }
+  vocabTest('the vocabulary names the help front door', () => {
+    expect(vocabEntry('help')).toMatch(/front door/i);
   });
 
-  it('the vocabulary help trigger carries the same empty-call wording as the hint', () => {
+  it('the index is sorted by name', () => {
+    expect(read('commands/help.md')).toMatch(/Sort alphabetically by command name/);
+  });
+  for (const [where, text] of Object.entries(copy)) {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where} does not say the index is grouped by tier`, () => {
+      expect(text, where).not.toMatch(/grouped by tier/i);
+    });
+  }
+
+  vocabTest('the vocabulary help trigger carries the same empty-call wording as the hint', () => {
     const fmHint = frontmatterField('commands/help.md', 'argument-hint');
     const emptyClause = fmHint.slice(fmHint.indexOf(' or empty'));
     expect(emptyClause.length).toBeGreaterThan(0);
@@ -184,12 +198,15 @@ describe('help.md Hooks table matches the wired hooks', () => {
 });
 
 describe('autoresearch and blueprint copy match their commands', () => {
-  it('autoresearch is read-only at source, so no copy calls it self-improving', () => {
+  it('autoresearch is read-only at source', () => {
     expect(frontmatterField('commands/autoresearch.md', 'description')).toMatch(/read-only/i);
-    for (const [where, text] of Object.entries(copy)) {
-      expect(text, where).not.toMatch(/self-improving|improve over time/i);
-    }
   });
+  for (const [where, text] of Object.entries(copy)) {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where} does not call autoresearch self-improving`, () => {
+      expect(text, where).not.toMatch(/self-improving|improve over time/i);
+    });
+  }
 
   it('the marketplace plugin lacks the Blueprint installers, so the first-time tip does not start with /blueprint setup', () => {
     expect(read('commands/blueprint.md')).toMatch(/not bundled with the marketplace plugin/);
@@ -212,7 +229,7 @@ describe('forge copy matches the forge skill', () => {
     expect(phases[0]).toBe('scope');
   });
 
-  it('every vocabulary phase list equals the skill phase list', () => {
+  vocabTest('every vocabulary phase list equals the skill phase list', () => {
     const lists = [...vocabulary.matchAll(/scope, brainstorm, [a-z, ]+/g)].map((m) =>
       m[0].split(',').map((p) => p.trim()).filter(Boolean),
     );
@@ -220,11 +237,12 @@ describe('forge copy matches the forge skill', () => {
     for (const list of lists) expect(list.slice(0, phases.length)).toEqual(phases);
   });
 
-  it('every "<n>-phase" claim in copy equals the skill phase count', () => {
-    for (const [where, text] of Object.entries(copy)) {
+  for (const [where, text] of Object.entries(copy)) {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where}: every "<n>-phase" claim equals the skill phase count`, () => {
       expect(countsClaimed(text, 'phases?').filter((n) => n !== phases.length), where).toEqual([]);
-    }
-  });
+    });
+  }
 
   it('the README /forge row lists the skill phases in order', () => {
     const row = copy['README.md'].split('\n').find((l) => l.startsWith('| `/forge` |'));
@@ -232,7 +250,7 @@ describe('forge copy matches the forge skill', () => {
     expect(arrows).toEqual(phases);
   });
 
-  it('the vocabulary names every forge reference file', () => {
+  vocabTest('the vocabulary names every forge reference file', () => {
     const refs = fs
       .readdirSync(path.join(pluginRoot, 'skills/forge/references'))
       .filter((f) => f.endsWith('.md'))
@@ -246,31 +264,40 @@ describe('forge copy matches the forge skill', () => {
 });
 
 describe('vocabulary command entries match their command files', () => {
-  it('/dfe names every minion domain from commands/dfe.md and no Sonnet pass', () => {
+  it('commands/dfe.md names minion domains and uses Opus', () => {
     const dfe = read('commands/dfe.md');
     const minions = [...dfe.matchAll(/^\| dfe-pass\d \| dfe-([a-z]+) \|/gm)].map((m) => m[1]);
     expect(minions.length).toBeGreaterThan(0);
+    expect(dfe).toMatch(/model: "opus"/);
+  });
+
+  vocabTest('the vocabulary names every DFE minion and no Sonnet pass', () => {
+    const dfe = read('commands/dfe.md');
+    const minions = [...dfe.matchAll(/^\| dfe-pass\d \| dfe-([a-z]+) \|/gm)].map((m) => m[1]);
     const meaning = vocabEntry('dfe').split('\n').find((l) => l.startsWith('**Meaning:**'));
     expect(minions.filter((d) => !meaning.includes(d))).toEqual([]);
-    expect(dfe).toMatch(/model: "opus"/);
     expect(meaning).not.toMatch(/Sonnet/);
   });
 
-  it('every "<n> domain passes" claim in copy equals the minion rows in commands/dfe.md', () => {
-    const minions = [...read('commands/dfe.md').matchAll(/^\| dfe-pass\d \| dfe-[a-z]+ \|/gm)].length;
-    expect(minions).toBeGreaterThan(0);
-    for (const [where, text] of Object.entries(copy)) {
+  for (const [where, text] of Object.entries(copy)) {
+    const check = text === undefined ? vocabTest : it;
+    check(`${where}: every "<n> domain passes" claim equals the minion rows in commands/dfe.md`, () => {
+      const minions = [...read('commands/dfe.md').matchAll(/^\| dfe-pass\d \| dfe-[a-z]+ \|/gm)].length;
+      expect(minions).toBeGreaterThan(0);
       expect(countsClaimed(text, 'domain pass(?:es)?').filter((n) => n !== minions), where).toEqual([]);
-    }
-  });
+    });
+  }
 
   it('/dfe does not describe dfe-post-edit as running a review', () => {
     expect(read('hooks/dfe-post-edit.cjs')).toMatch(/suggests \/dfe/);
+  });
+
+  vocabTest('the vocabulary does not describe dfe-post-edit as running a review', () => {
     expect(vocabEntry('dfe')).not.toMatch(/runs a lightweight DFE|runs a subset/);
   });
 
   for (const name of ['audit', 'dfe', 'hud', 'ship']) {
-    it(`/${name} trigger shows the command's argument-hint`, () => {
+    vocabTest(`/${name} trigger shows the command's argument-hint`, () => {
       const hint = frontmatterField(`commands/${name}.md`, 'argument-hint');
       const trigger = vocabEntry(name).split('\n').find((l) => l.startsWith('**Trigger:**'));
       expect(trigger).toContain(hint);
@@ -279,10 +306,13 @@ describe('vocabulary command entries match their command files', () => {
 
   it('/hud workflow does not say numbered views set the active flag', () => {
     expect(read('commands/hud.md')).toMatch(/numbered HUD views were retired/);
+  });
+
+  vocabTest('the vocabulary does not describe numbered HUD views as setting the flag', () => {
     expect(vocabEntry('hud')).not.toMatch(/`\/hud 1-5` sets/);
   });
 
-  it('/4ge trigger and dispatch table cover every subcommand in the hint', () => {
+  vocabTest('/4ge trigger and dispatch table cover every subcommand in the hint', () => {
     const hint = frontmatterField('commands/4ge.md', 'argument-hint');
     // Split on top-level `|` only: `os [health|caps|scene]` is one subcommand.
     const parts = [];
@@ -308,19 +338,25 @@ describe('vocabulary command entries match their command files', () => {
 
   it('/4ge empty call is the Operate hub, not the full HUD', () => {
     expect(read('commands/4ge.md')).toMatch(/^\| \(empty\) \| \*\*Show the Operate hub menu\*\*/m);
+  });
+
+  vocabTest('the vocabulary names the Operate hub for an empty /4ge call', () => {
     const entry = vocabEntry('4ge');
     expect(entry).not.toMatch(/`os` \/ \(empty\)/);
     expect(entry.split('\n').find((l) => l.startsWith('| (empty) |'))).toMatch(/Operate hub/);
   });
 
-  it('first-run.cjs: suggestNext and hasTourFlag are described as the code has them', () => {
+  it('the /4ge command calls firstRun.hasTourFlag()', () => {
+    expect(read('commands/4ge.md')).toContain('firstRun.hasTourFlag()');
+  });
+
+  vocabTest('first-run.cjs: suggestNext and hasTourFlag are described as the code has them', () => {
     const src = read('lib/first-run.cjs');
     const body = src.slice(src.indexOf('function suggestNext'), src.indexOf('\n}\n', src.indexOf('function suggestNext')));
     const suggested = [...body.matchAll(/'(\/4ge [a-z][a-z -]*?)\s{2,}/g)].map((m) => m[1].trim());
     expect(suggested.length).toBeGreaterThan(0);
     const line = vocabulary.split('\n').find((l) => l.startsWith('- `suggestNext(projectRoot)`'));
     expect(suggested.filter((s) => !line.includes(s))).toEqual([]);
-    expect(read('commands/4ge.md')).toContain('firstRun.hasTourFlag()');
     const tourLine = vocabulary.split('\n').find((l) => l.startsWith('- `hasTourFlag()`'));
     expect(tourLine).not.toMatch(/deferred/);
   });

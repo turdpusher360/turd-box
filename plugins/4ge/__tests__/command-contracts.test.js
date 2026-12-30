@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { repoTest } from './repo-fixture.js';
 
 const pluginRoot = path.resolve(import.meta.dirname, '..');
 const repoRoot = path.resolve(pluginRoot, '../..');
@@ -121,8 +122,7 @@ describe('4ge command contracts', () => {
     expect(skill).not.toContain('Write findings to _runs/review/dfe-existence-$DATE.md using the Write tool');
   });
 
-  it('names the same accepted Opus ids in every served-model rule as the gate script (lane-770)', () => {
-    const { ACCEPTED_OPUS } = createRequire(import.meta.url)(path.join(repoRoot, 'scripts/checks/served-model-gate.cjs'));
+  function servedModelRules() {
     const ruleLines = [
       ['commands/dfe.md', 'The accepted Opus ids are'],
       ['skills/dfe-review/SKILL.md', 'The accepted Opus ids are'],
@@ -133,7 +133,22 @@ describe('4ge command contracts', () => {
       return lines[0];
     });
     expect(ruleLines[0]).toBe(ruleLines[1]);
-    for (const line of ruleLines) {
+    return ruleLines;
+  }
+
+  it('the packaged served-model rules agree on the accepted Opus ids', () => {
+    const rules = servedModelRules();
+    const ids = line => line.match(/`claude-opus-[a-z0-9-]+`/g).filter(id => id !== '`claude-opus-5`').sort();
+    expect(ids(rules[0]).length).toBeGreaterThan(0);
+    for (const line of rules) {
+      expect(ids(line)).toEqual(ids(rules[0]));
+      expect(line).toContain('one and the same accepted id');
+    }
+  });
+
+  repoTest('scripts/checks/served-model-gate.cjs')('names the same accepted Opus ids in every served-model rule as the gate script (lane-770)', () => {
+    const { ACCEPTED_OPUS } = createRequire(import.meta.url)(path.join(repoRoot, 'scripts/checks/served-model-gate.cjs'));
+    for (const line of servedModelRules()) {
       const named = new Set(line.match(/`claude-opus-[a-z0-9-]+`/g).map((id) => id.replace(/`/g, '')));
       named.delete('claude-opus-5'); // named only as the look-alike that is not accepted
       expect([...named].sort()).toEqual([...ACCEPTED_OPUS].sort());
@@ -241,15 +256,6 @@ describe('4ge command contracts', () => {
     expect(fs.existsSync(path.join(pluginRoot, 'lib/dfe/diff-scoper.cjs'))).toBe(true);
     expect(fs.existsSync(path.join(pluginRoot, 'lib/dfe/diagnostics-profile.cjs'))).toBe(true);
     expect(fs.existsSync(path.join(pluginRoot, 'lib/dfe/diagnostics-index.cjs'))).toBe(true);
-    expect(readPluginFile('lib/dfe/diff-scoper.cjs')).toBe(
-      fs.readFileSync(path.join(repoRoot, 'lib/dfe/diff-scoper.cjs'), 'utf8'),
-    );
-    expect(readPluginFile('lib/dfe/diagnostics-profile.cjs')).toBe(
-      fs.readFileSync(path.join(repoRoot, 'lib/dfe/diagnostics-profile.cjs'), 'utf8'),
-    );
-    expect(readPluginFile('lib/dfe/diagnostics-index.cjs')).toBe(
-      fs.readFileSync(path.join(repoRoot, 'lib/dfe/diagnostics-index.cjs'), 'utf8'),
-    );
 
     for (const source of [command, skill]) {
       expect(source).toContain('${CLAUDE_PLUGIN_ROOT}/lib/dfe/diff-scoper.cjs');
@@ -263,6 +269,13 @@ describe('4ge command contracts', () => {
       expect(source).not.toContain('test -f lib/dfe/');
     }
   });
+
+  for (const file of ['diff-scoper.cjs', 'diagnostics-profile.cjs', 'diagnostics-index.cjs']) {
+    const rel = `lib/dfe/${file}`;
+    repoTest(rel)(`the packaged ${rel} equals its source`, () => {
+      expect(readPluginFile(rel)).toBe(fs.readFileSync(path.join(repoRoot, rel), 'utf8'));
+    });
+  }
 
   it('keeps /signoff rig context advisory-only before cartridge enrichment', () => {
     const command = readPluginFile('commands/signoff.md');

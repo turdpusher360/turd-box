@@ -8,10 +8,11 @@
  * output still reached the model. The correct field is `updatedToolOutput`
  * (CC v2.1.121+), which replaces output for ALL tools.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -23,6 +24,7 @@ function run(payload) {
 }
 
 describe('C2: webfetch-sanitize emits updatedToolOutput for native tools', () => {
+  const it = repoTest('.claude/hooks/webfetch-sanitize.cjs');
   it('emits updatedToolOutput (not only updatedMCPToolOutput) on a redaction', () => {
     const out = run({
       tool_name: 'WebFetch',

@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from '../../__tests__/repo-fixture.js';
 
 const require = createRequire(import.meta.url);
 const { scanAutoresearch, readAgentStaleness } = require('../wizard-scan-autoresearch.cjs');
@@ -491,7 +492,7 @@ describe('wizard-scan-autoresearch — agent-staleness read in-process', () => {
     expect(fs.existsSync(marker)).toBe(true);
   });
 
-  it('matches the real check-agent-staleness hook on the same agents (parity)', () => {
+  repoTest('.claude/hooks/check-agent-staleness.cjs')('matches the real check-agent-staleness hook on the same agents (parity)', () => {
     const hooksDir = path.join(tmpRoot, '.claude', 'hooks');
     fs.mkdirSync(hooksDir, { recursive: true });
     const hookCopy = path.join(hooksDir, 'check-agent-staleness.cjs');

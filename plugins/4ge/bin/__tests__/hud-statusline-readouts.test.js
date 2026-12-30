@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { repoFile, repoTest } from '../../__tests__/repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const _require = createRequire(import.meta.url);
@@ -277,7 +278,15 @@ describe('statusline dirty marker', () => {
 // (scripts/context-now.cjs:29-30), so row 1's `◈` reads against that line, not against
 // the 1M window. The line is read from context-now's exports, which holds the HUD's
 // RIG_CONTEXT_LINE/WARN twin to it and survives a moved line (353k -> 320k, 2026-09-30).
-const { LINE, WARN } = _require('../../../../scripts/context-now.cjs');
+const contextScript = 'scripts/context-now.cjs';
+const { LINE, WARN } = repoFile(contextScript)
+  ? _require('../../../../scripts/context-now.cjs')
+  : { LINE: 320000, WARN: 282000 };
+repoTest(contextScript)('the shipped context thresholds match the checkout defaults', () => {
+  const engine = fs.readFileSync(ENGINE_PATH, 'utf8');
+  expect(engine).toContain(`const RIG_CONTEXT_LINE = ${LINE};`);
+  expect(engine).toContain(`const RIG_CONTEXT_WARN = ${WARN};`);
+});
 const kFloor = (n) => `${Math.floor(n / 1000)}k`;
 const LINE_K = kFloor(LINE);
 

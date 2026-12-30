@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const boardOwner = require('../lib/forge-board.cjs');
 const progressOwner = require('../lib/forge-progress-writer.cjs');
 const hudOwner = require('../lib/hud-board-store.cjs');
-const dfeOwner = require('../../../lib/dfe/diagnostics-index.cjs');
+const dfeOwner = require('../lib/dfe/diagnostics-index.cjs');
 const NOW = Date.parse('2026-10-19T18:00:00Z');
 function card(id, edit = () => {}, { age = 0, reportState = 'unverified', contextEdit = () => {} } = {}) {
   const f = makeEvidenceFixture(NOW);

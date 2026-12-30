@@ -4,6 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { repoFile, repoTest } from './repo-fixture.js';
 
 // session-tasking skill contract + behavior. The picker template keeps its DOM-free helpers in a
 // delimited block so they run here under vm without a browser; the renderer is plain Node; the
@@ -25,7 +26,9 @@ function loadJsdom() {
     throw new Error(`session-tasking page tests need jsdom from claude-commander — run \`npm ci --prefix claude-commander --legacy-peer-deps --ignore-scripts\` (${e.message})`);
   }
 }
-const { JSDOM } = loadJsdom();
+const domPackage = 'claude-commander/package.json';
+const { JSDOM } = repoFile(domPackage) ? loadJsdom() : {};
+const approvedAgents = '.claude/hooks/enforce-approved-agents.cjs';
 
 const skill = read('SKILL.md');
 const template = read('assets/picker-template.html');
@@ -103,25 +106,29 @@ describe('session-tasking skill contract', () => {
     expect(fm[1]).not.toMatch(/^model:/m);
   });
 
-  it('SKILL.md binds the rig defaults and names only hook-approved teammate types', () => {
+  it('SKILL.md binds the rig defaults and names the teammate types', () => {
     expect(skill).toMatch(/Delivery rule \(HARD\)/);
     expect(skill).toMatch(/AskUserQuestion picker/);
     expect(skill).toMatch(/_runs\/<YYYY-MM-DD>\/session-tasking-<NN>\//);
     expect(skill).toMatch(/\/4ge:usage/);
     expect(skill).toMatch(/render-picker\.cjs/);
-    // Each named type must be a real, hook-approved agent (see hookApprovedAgents).
-    const approved = hookApprovedAgents();
     for (const agent of ['sonnet-execute', 'sonnet-research', 'opus-review']) {
       expect(skill).toContain(agent);
       expect(contract).toContain(agent);
+    }
+    for (const doc of [skill, contract]) {
+      expect(doc).not.toMatch(/`Explore`/);
+    }
+  });
+
+  repoTest(approvedAgents)('named agents exist in the checkout and are hook-approved', () => {
+    // Each named type must be a real, hook-approved agent (see hookApprovedAgents).
+    const approved = hookApprovedAgents();
+    for (const agent of ['sonnet-execute', 'sonnet-research', 'opus-review']) {
       expect(fs.existsSync(path.join(REPO_ROOT, '.claude', 'agents', `${agent}.md`)), `${agent}.md exists`).toBe(true);
       expect(approved.has(agent), `${agent} hook-approved`).toBe(true);
     }
     expect(approved.has('Explore')).toBe(false);
-    // Harness pseudo-types are denied by enforce-approved-agents.cjs (no .claude/agents file).
-    for (const doc of [skill, contract]) {
-      expect(doc).not.toMatch(/`Explore`/);
-    }
   });
 
   it('SKILL.md never routes a run list to the HTML picker by size or context', () => {
@@ -447,7 +454,7 @@ describe('wave workflow script', () => {
     }
   });
 
-  it('keeps the script cap at or under the agent cap of the rig process-cap hook', () => {
+  repoTest('.claude/hooks/process-cap-gate.cjs')('keeps the script cap at or under the agent cap of the rig process-cap hook', () => {
     const { AGENT_CAP } = require(path.join(REPO_ROOT, '.claude', 'hooks', 'process-cap-gate.cjs'));
     expect(Number.isInteger(AGENT_CAP)).toBe(true);
     expect(MAX_CONCURRENT).toBeLessThanOrEqual(AGENT_CAP);
@@ -509,8 +516,11 @@ describe('wave workflow script', () => {
     expect(out.launched).toBe(bundles.length);
   });
 
-  it('allows exactly the teammate types the skill names, each hook-approved', () => {
+  it('allows exactly the teammate types the skill names', () => {
     expect([...AGENT_TYPES].sort()).toEqual([...skillTeammateTypes()].sort());
+  });
+
+  repoTest(approvedAgents)('all wave teammate types are hook-approved', () => {
     const approved = hookApprovedAgents();
     for (const type of AGENT_TYPES) expect(approved.has(type), `${type} hook-approved`).toBe(true);
   });
@@ -591,7 +601,7 @@ describe('wave workflow script', () => {
     });
   });
 
-  it('binds the model lists to the rig pins: the settings aliases, the preferred list and the ask list', () => {
+  repoTest('.claude/settings.json', 'scripts/forge-boot.conf')('binds the model lists to the rig pins: the settings aliases, the preferred list and the ask list', () => {
     const settings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude', 'settings.json'), 'utf8'));
     const pins = ['ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'].map((k) => settings.env && settings.env[k]);
     for (const pin of pins) expect(typeof pin === 'string' && pin.length > 0, 'settings.json env pins the three aliases').toBe(true);
@@ -634,11 +644,12 @@ describe('wave workflow script', () => {
     });
   });
 
-  it('none of the teammate types carries a spawn tool, in the rig agents or the plugin agents', () => {
-    const SPAWN_TOOLS = ['Agent', 'Task', 'Workflow'];
-    for (const name of AGENT_TYPES) {
-      for (const dir of [path.join(REPO_ROOT, '.claude', 'agents'), path.join(PLUGIN_ROOT, 'agents')]) {
-        const file = path.join(dir, `${name}.md`);
+  for (const dir of ['plugins/4ge/agents', '.claude/agents']) {
+    const files = AGENT_TYPES.map(name => `${dir}/${name}.md`);
+    repoTest(...files)(`none of the teammate types carries a spawn tool in ${dir}`, () => {
+      const SPAWN_TOOLS = ['Agent', 'Task', 'Workflow'];
+      for (const rel of files) {
+        const file = path.join(REPO_ROOT, rel);
         const fm = fs.readFileSync(file, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/);
         expect(fm, `${file} has front matter`).not.toBeNull();
         // A missing tools: line inherits every tool, the spawn tools included, so it fails here too.
@@ -649,8 +660,8 @@ describe('wave workflow script', () => {
         expect(tools.length, `${file} lists its tools`).toBeGreaterThan(0);
         for (const tool of SPAWN_TOOLS) expect(tools, `${file}`).not.toContain(tool);
       }
-    }
-  });
+    });
+  }
 });
 
 describe('picker template', () => {
@@ -770,6 +781,7 @@ describe('render-picker.cjs', () => {
 });
 
 describe('picker page behavior (template script under jsdom)', () => {
+  const it = repoTest(domPackage);
   const PAGE_ROWS = [
     ['Review', '/4ge:dfe', 'six-pass review', 'yes'],
     ['Review', '/4ge:audit', 'quality audit', 'maybe', 'needs a target'],

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -335,7 +336,7 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
     expect(res.stdout + res.stderr).not.toContain('plgvaluefour');
   });
 
-  it('with the project secret-redact also wired, both hooks block and .env holds one KEY line', () => {
+  repoTest('.claude/hooks/secret-redact.cjs')('with the project secret-redact also wired, both hooks block and .env holds one KEY line', () => {
     const cwd = mkTempDir();
     wireSettings(cwd, { UserPromptSubmit: 'node ${CLAUDE_PROJECT_DIR}/.claude/hooks/secret-redact.cjs' });
     const raw = JSON.stringify({ prompt: '/secret DUAL_KEY=plgvaluefive', cwd });
@@ -350,8 +351,9 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
     }
   });
 
-  it('a KEY that already holds the value is not rewritten by either copy, a new value still is', () => {
-    for (const hook of [HOOK_PATH, PROJECT_HOOK]) {
+  for (const hook of [HOOK_PATH, PROJECT_HOOK]) {
+    const check = hook === PROJECT_HOOK ? repoTest('.claude/hooks/secret-redact.cjs') : it;
+    check(`a KEY that already holds the value is not rewritten by ${hook === PROJECT_HOOK ? 'the project' : 'the plugin'} copy, a new value still is`, () => {
       const cwd = mkTempDir();
       const envFile = path.join(cwd, '.env');
       fs.writeFileSync(envFile, 'A=1\nSKIP_KEY=plgvalueskip\nZ=2\n');
@@ -366,8 +368,8 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
       const next = runRawHook(hook, JSON.stringify({ prompt: '/secret SKIP_KEY=plgvaluenew', cwd }), cwd);
       expect(blockedBy(hook, next)).toBe(true);
       expect(fs.readFileSync(envFile, 'utf8')).toBe('A=1\nSKIP_KEY=plgvaluenew\nZ=2\n');
-    }
-  });
+    });
+  }
 
   it('a prompt that only mentions secrets proceeds untouched', () => {
     const cwd = mkTempDir();
@@ -376,13 +378,13 @@ describe('secret-redact plugin copy: fail-closed (SRF Layer B)', () => {
     expect(res.stdout.trim()).toBe('');
   });
 
-  it('T14: the plugin matcher is a byte-identical copy of lib/secret-capture-match.cjs', () => {
+  repoTest('lib/secret-capture-match.cjs')('T14: the plugin matcher is a byte-identical copy of lib/secret-capture-match.cjs', () => {
     expect(fs.existsSync(PLUGIN_MATCHER)).toBe(true);
     expect(fs.readFileSync(PLUGIN_MATCHER)).toEqual(fs.readFileSync(LIB_MATCHER));
   });
 
   it('the inline raw pre-test is the matcher RAW_CAPTURE_RE', () => {
-    const { RAW_CAPTURE_RE } = require(LIB_MATCHER);
+    const { RAW_CAPTURE_RE } = require(PLUGIN_MATCHER);
     expect(fs.readFileSync(HOOK_PATH, 'utf8')).toContain(`/${RAW_CAPTURE_RE.source}/${RAW_CAPTURE_RE.flags}`);
   });
 

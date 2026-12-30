@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'module';
 import path from 'path';
 import os from 'os';
+import { repoFile, repoTest } from '../../__tests__/repo-fixture.js';
 
 const require = createRequire(import.meta.url);
 
@@ -393,7 +394,8 @@ describe('generateSlides', () => {
   // the test boundary instead of dangling into the next test.
   const PPTX_WRITE_TIMEOUT_MS = 20000;
 
-  it('returns a Promise when PptxGenJS is available', async () => {
+  const withPptx = repoTest('node_modules/pptxgenjs/package.json');
+  withPptx('returns a Promise when PptxGenJS is available', async () => {
     const result = generateSlides({ title: 'Test', decisions: [], artifacts: [], messageCount: 1, fileCount: 0, duration: '1s', date: '2026-04-07', summary: 'test' }, '/tmp/out.pptx');
     // PptxGenJS is installed — result is a Promise
     expect(result).toBeInstanceOf(Promise);
@@ -402,7 +404,7 @@ describe('generateSlides', () => {
     await result;
   }, PPTX_WRITE_TIMEOUT_MS);
 
-  it('resolves with path and slides count on success', async () => {
+  withPptx('resolves with path and slides count on success', async () => {
     const result = await generateSlides({
       title: 'Test Session',
       date: '2026-04-07',
@@ -418,14 +420,12 @@ describe('generateSlides', () => {
   }, PPTX_WRITE_TIMEOUT_MS);
 
   it('returns stub when PptxGenJS is unavailable', async () => {
-    // Mock the require cache so getPptxGenJS returns false
-    const originalRequire = require;
-    // Test the guard: if the module is forced unavailable, stub is returned
-    // We verify the stub shape by checking module exports contract
     const { generateSlides: gs } = require('../../lib/export-pipeline.cjs');
-    // With PptxGenJS installed, this should return a Promise not a stub
     const r = gs({ title: 'x' }, '/tmp/x.pptx');
     expect(r instanceof Promise || (r && r.stub === true)).toBe(true);
+    if (!repoFile('node_modules/pptxgenjs/package.json')) {
+      expect(r).toEqual({ stub: true, reason: 'PptxGenJS not installed' });
+    }
     // Await the real write if it returned a Promise, for the same leak-avoidance reason.
     if (r instanceof Promise) await r;
   }, PPTX_WRITE_TIMEOUT_MS);

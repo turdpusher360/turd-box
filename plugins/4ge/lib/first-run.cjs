@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const PLUGIN_VERSION = '2.11.29';
+const PLUGIN_VERSION = '2.11.31';
 
 // ---------------------------------------------------------------------------
 // Internal paths

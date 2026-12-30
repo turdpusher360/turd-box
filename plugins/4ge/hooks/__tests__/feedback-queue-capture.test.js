@@ -29,6 +29,11 @@ describe('extractCommandToken', () => {
     expect(extractCommandToken('npx vitest run')).toBe('npx');
   });
 
+  it('skips a quoted directory change without splitting inside the path', () => {
+    expect(extractCommandToken('cd "a && b" && FOO=bar /usr/bin/node task.cjs')).toBe('node');
+    expect(extractCommandToken('cd missing')).toBe('cd');
+  });
+
   it('returns "unknown" for empty string', () => {
     expect(extractCommandToken('')).toBe('unknown');
   });
@@ -82,6 +87,12 @@ describe('categorize', () => {
 
   it('returns "hook-crash" for hook-related errors', () => {
     expect(categorize('node .claude/hooks/myhook.cjs', 'MODULE_NOT_FOUND')).toBe('hook-crash');
+  });
+
+  it('does not infer a hook crash from a script, a stack frame or the word require', () => {
+    expect(categorize('node task.cjs', 'MODULE_NOT_FOUND at task.cjs:N:N')).toBe('unknown');
+    expect(categorize('node task.cjs', 'require failed at task.cjs:N:N')).toBe('unknown');
+    expect(categorize('node task.cjs', 'unknown flag')).toBe('tool-misuse');
   });
 
   it('returns "tool-misuse" for bad option', () => {
@@ -249,6 +260,24 @@ describe('feedback-queue-capture secret redaction', () => {
     });
   }
 
+  it('reads the Bash exit header, not a later line of output or a normalized digit', () => {
+    for (const error of ['Exit code 127\nnot found', 'Exit code 2\r\nfailed', 'Exit code 1', 'output\nExit code 7']) {
+      const r = runHook(HOOK, { tool_name: 'Bash', error });
+      expect(r.status).toBe(0);
+    }
+    const entries = fs.readFileSync(tempQueue, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(entries.map(entry => entry.exit_code)).toEqual([127, 2, 1, null]);
+  });
+
+  it('keeps distinct commands after cd in different groups, independent of the directory', () => {
+    for (const command of ['cd a && node task.cjs', "cd 'other directory' && node job.cjs", 'cd a && git status']) {
+      const r = runHook(HOOK, { tool_name: 'Bash', tool_input: { command }, error: 'Exit code 1' });
+      expect(r.status).toBe(0);
+    }
+    const entries = fs.readFileSync(tempQueue, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(entries.map(entry => entry.pattern_key)).toEqual(['node:Exit code N', 'node:Exit code N', 'git:Exit code N']);
+    expect(entries.map(entry => entry.category)).toEqual(['unknown', 'unknown', 'unknown']);
+  });
 
   it.each([
     ['primary', { tool_input: { command: { toString: 1 } }, tool_use_input: { command: 'git status' } }, 'git status'],

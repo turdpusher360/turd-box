@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -23,7 +24,7 @@ function runSessionStart(input) {
 }
 
 describe('Gemini SessionStart parity context', () => {
-  it('injects the same startup proof boundaries Codex and Claude use', () => {
+  repoTest('.gemini/hooks/session-start.cjs')('injects the same startup proof boundaries Codex and Claude use', () => {
     const { result, tmpRoot } = runSessionStart({
       session_id: 'gemini-session-test',
       timestamp: '2026-06-23T16:30:00.000Z',

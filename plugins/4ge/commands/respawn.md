@@ -10,21 +10,25 @@ Extract the Decision Chain Document (DCD) from the current session and prepare i
 
 ## Step 1: Extract DCD
 
-Run a Bash command to invoke the dcd-extract module:
+Run exactly one command from the project directory. If $ARGUMENTS is `dry-run`,
+run only this preview, display its output and stop. It writes nothing:
 
 ```bash
-node -e "
-const { extractDCD, writeDCD } = require('./.claude/hooks/checks/dcd-extract.cjs');
-const result = extractDCD({ cwd: process.cwd(), trigger: 'respawn' });
-writeDCD(process.cwd(), result.content);
-console.log(JSON.stringify(result.metadata));
-"
+node "${CLAUDE_PLUGIN_ROOT}/bin/context-phoenix-cli.cjs" --respawn --dry-run
+```
+
+With no arguments, create `_runs/` if needed and save only
+`_runs/decision-chain-latest.md` by renaming `_runs/decision-chain-latest.md.tmp.<pid>`.
+Do not run the save command for any other argument. On failure, report the error and stop.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/bin/context-phoenix-cli.cjs" --respawn
 ```
 
 ## Step 2: Report Results
 
 Display:
-- Token count estimate of the DCD
+- Estimated token count of the DCD, based on the reported word count
 - Number of decisions and constraints captured
 - File paths written
 
@@ -48,6 +52,4 @@ After the new session starts, run /reload-plugins to ensure all plugin commands 
 (custom marketplace plugins may not load on sessions started via --append-system-prompt-file).
 ```
 
-If $ARGUMENTS is "dry-run":
-
-Display the DCD content without writing and do not print the respawn command.
+For `dry-run`, never print the respawn command.

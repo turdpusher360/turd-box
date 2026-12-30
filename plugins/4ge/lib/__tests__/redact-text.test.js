@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { repoFile, repoTest } from '../../__tests__/repo-fixture.js';
 
 const cjsRequire = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,9 @@ const CANONICAL_PATTERNS_PATH = path.join(REPO_ROOT, 'lib', 'aisle', 'data', 'se
 const {
   redactText, redactBounded, REDACT_WINDOW, CANONICAL_SECRET_PATTERNS, LOCAL_SECRET_PATTERN_LIST,
 } = cjsRequire('../redact-text.cjs');
-const companion = cjsRequire('../../../operator-companion/lib/operator-state.cjs');
+const companionSource = 'plugins/operator-companion/lib/operator-state.cjs';
+const companion = repoFile(companionSource) ? cjsRequire(path.join(REPO_ROOT, companionSource)) : null;
+const compareCompanion = repoTest(companionSource);
 
 const DASHES = '-'.repeat(5);
 const GHP = 'ghp_' + 'dfe01' + 'Q'.repeat(36);
@@ -84,13 +87,13 @@ const CASES = [
 ];
 
 describe('redact-text: the catalog', () => {
-  it('its canonical list equals lib/aisle/data/secret-patterns.json', () => {
+  repoTest('lib/aisle/data/secret-patterns.json')('its canonical list equals lib/aisle/data/secret-patterns.json', () => {
     const json = JSON.parse(fs.readFileSync(CANONICAL_PATTERNS_PATH, 'utf8'));
     const fromJson = json.patterns.map(p => ({ id: p.id, regex: p.regex }));
     expect(CANONICAL_SECRET_PATTERNS.map(p => ({ id: p.id, regex: p.regex }))).toEqual(fromJson);
   });
 
-  it('its canonical list equals the Operator Companion copy', () => {
+  compareCompanion('its canonical list equals the Operator Companion copy', () => {
     expect(CANONICAL_SECRET_PATTERNS.map(p => ({ id: p.id, regex: p.regex })))
       .toEqual(companion.CANONICAL_SECRET_PATTERNS.map(p => ({ id: p.id, regex: p.regex })));
   });
@@ -98,12 +101,17 @@ describe('redact-text: the catalog', () => {
   // The local shapes run first in both copies. Held equal by source, flags
   // and replacement, in order, so neither copy can drift while sample
   // outputs still agree.
-  it('its local list equals the Operator Companion copy: source, flags, replacement, in order', () => {
-    for (const list of [LOCAL_SECRET_PATTERN_LIST, companion.LOCAL_SECRET_PATTERN_LIST]) {
+  for (const name of ['plugin', 'companion']) {
+    const check = name === 'plugin' ? it : compareCompanion;
+    check(`${name} local list has source, flags and replacement`, () => {
+      const list = name === 'plugin' ? LOCAL_SECRET_PATTERN_LIST : companion.LOCAL_SECRET_PATTERN_LIST;
       expect(Array.isArray(list)).toBe(true);
       expect(list.length).toBeGreaterThan(0);
       for (const p of list) expect(Object.keys(p).sort()).toEqual(['flags', 'replacement', 'source']);
-    }
+    });
+  }
+
+  compareCompanion('its local list equals the Operator Companion copy: source, flags, replacement, in order', () => {
     expect(LOCAL_SECRET_PATTERN_LIST).toEqual(companion.LOCAL_SECRET_PATTERN_LIST);
   });
 
@@ -116,18 +124,21 @@ describe('redact-text: the catalog', () => {
 });
 
 describe('redact-text: redactText', () => {
-  it.each(CASES)('%s: redacted, and exactly as the Operator Companion redacts it', (_name, text, needle) => {
+  it.each(CASES)('%s: redacted', (_name, text, needle) => {
     const out = redactText(text);
     expect(out).not.toContain(needle);
     expect(out).toContain('[REDACTED]');
-    expect(out).toBe(companion.redactCommand(text));
   });
 
-  it('all cases in one text: every needle goes, as the Operator Companion does it', () => {
-    const text = CASES.map(c => c[1]).join(' | ');
-    const out = redactText(text);
+  const allCases = CASES.map(c => c[1]).join(' | ');
+  it('all cases in one text: every needle goes', () => {
+    const out = redactText(allCases);
     for (const [, , needle] of CASES) expect(out).not.toContain(needle);
-    expect(out).toBe(companion.redactCommand(text));
+  });
+
+  compareCompanion('redacts every case and the combined text exactly as the Operator Companion does', () => {
+    for (const [name, text] of CASES) expect(redactText(text), name).toBe(companion.redactCommand(text));
+    expect(redactText(allCases)).toBe(companion.redactCommand(allCases));
   });
 
   it('keeps the shape of a command', () => {

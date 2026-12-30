@@ -6,10 +6,11 @@
  * NotebookEdit wrote embedded secrets or .claude/ files completely unscanned.
  * These tests assert every write-tool shape is covered.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repoTest } from './repo-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..', '..'); // repository root
@@ -31,6 +32,7 @@ function runHook(hookPath, payload) {
 }
 
 describe('C1: file-content-secret-guard covers all write-tool shapes', () => {
+  const it = repoTest('.claude/hooks/file-content-secret-guard.cjs');
   it('blocks an embedded secret delivered via MultiEdit', () => {
     expect(runHook(secretGuard, {
       tool_name: 'MultiEdit',
@@ -61,6 +63,7 @@ describe('C1: file-content-secret-guard covers all write-tool shapes', () => {
 });
 
 describe('C1: agent-config-readonly covers all write-tool shapes', () => {
+  const it = repoTest('.claude/hooks/agent-config-readonly.cjs');
   it('blocks a .claude/ write delivered via MultiEdit', () => {
     expect(runHook(configGuard, {
       tool_name: 'MultiEdit',

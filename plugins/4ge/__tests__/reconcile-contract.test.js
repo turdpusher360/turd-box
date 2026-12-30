@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { repoTest } from './repo-fixture.js';
 
 // Census ledger rows BL-1580 and BL-1584.
 //
@@ -92,7 +93,7 @@ describe('/reconcile skill copies (BL-1584)', () => {
   const plugin = read(COPIES.plugin);
 
   for (const [name, relativePath] of Object.entries(COPIES)) {
-    it(`the ${name} copy passes no mode: to the Agent call`, () => {
+    repoTest(relativePath)(`the ${name} copy passes no mode: to the Agent call`, () => {
       const lines = read(relativePath)
         .split('\n')
         .map((text, i) => ({ text, n: i + 1 }))
@@ -102,13 +103,13 @@ describe('/reconcile skill copies (BL-1584)', () => {
     });
   }
 
-  it('the Blueprint copy equals the plugin copy', () => {
+  repoTest(COPIES.blueprint)('the Blueprint copy equals the plugin copy', () => {
     expect(firstDifference(read(COPIES.blueprint), plugin)).toBeNull();
   });
 
   // Turns green only when the .claude/ copy is replaced with the plugin text.
   // That file is owner-gated: it lands with the operator's file-level approval.
-  it("this repo's .claude/ copy equals the plugin copy", () => {
+  repoTest(COPIES.repo)("this repo's .claude/ copy equals the plugin copy", () => {
     expect(firstDifference(read(COPIES.repo), plugin)).toBeNull();
   });
 });
@@ -146,6 +147,9 @@ describe('/reconcile live charter (survey row 11, B2)', () => {
     expect(dev).toBeGreaterThan(vendored);
     expect(live).toContain('LIVE NOT AVAILABLE');
     expect(fs.existsSync(path.join(pluginRoot, 'vendor', 'lib', 'os', 'services', 'reconcile-digest.cjs'))).toBe(true);
+  });
+
+  repoTest('.4ge/reconcile-sources.json')('the checkout has the live source list for Step 2L', () => {
     expect(fs.existsSync(path.join(repoRoot, '.4ge', 'reconcile-sources.json'))).toBe(true);
   });
 

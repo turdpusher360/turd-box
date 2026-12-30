@@ -54,19 +54,25 @@ function storedText(redactBounded, value, max) {
 }
 
 /**
+ * Skip a leading directory change, not an arbitrary command chain. Quoted
+ * paths may themselves contain spaces or &&. Never evaluate the command.
+ */
+function commandBody(cmd) {
+  const assignments = /^(?:[A-Z_]+=\S+\s+)+/;
+  const stripped = cmd.trimStart().replace(assignments, '');
+  const cd = /^cd\s+(?:--\s+)?(?:"(?:[^"\\]|\\.)*"|'[^']*'|(?:\\.|[^\s&;|\\])+)\s*&&\s*/;
+  return stripped.replace(cd, '').replace(assignments, '');
+}
+
+/**
  * Extract the first meaningful token from a shell command.
- * Strips leading env-var assignments, sudo, node invocations, etc.
- * so the key stays stable across repeated invocations.
  *
  * @param {string} cmd
  * @returns {string}
  */
 function extractCommandToken(cmd) {
   if (!cmd) return 'unknown';
-  // Drop leading VAR=value assignments
-  const stripped = cmd.trimStart().replace(/^([A-Z_]+=\S+\s+)+/, '');
-  // First space-separated token, capped at 40 chars
-  const token = stripped.split(/\s+/)[0] || 'unknown';
+  const token = commandBody(cmd).split(/\s+/, 1)[0] || 'unknown';
   return token.replace(/^.*[/\\]/, '').substring(0, 40); // basename only
 }
 
@@ -103,10 +109,13 @@ function normalizeError(err) {
  */
 function categorize(cmd, normErr) {
   const e = normErr.toLowerCase();
-  const c = (cmd || '').toLowerCase();
   if (/eacces|permission denied|operation not permitted/.test(e)) return 'shell-escape';
   if (/zombie|defunct|kill|sigkill|sigterm/.test(e)) return 'zombie-process';
-  if (/hook|cjs|require|module_not_found/.test(e) || /\.cjs|hook/.test(c)) return 'hook-crash';
+  // A script, stack frame or search argument mentioning .cjs is not a hook.
+  const hookInvocation = /^(?:node(?:\.exe)?\s+)?["']?(?:\S*[/\\])?hooks[/\\][^\s"']+\.cjs\b/i;
+  if (hookInvocation.test(commandBody(cmd || '')) || /\bhook (?:crashed|failed|timed out)\b/.test(e)) {
+    return 'hook-crash';
+  }
   if (/bad option|unknown flag|usage:|invalid/.test(e)) return 'tool-misuse';
   return 'unknown';
 }
@@ -139,7 +148,11 @@ if (require.main === module) {
     const rawCommand = (typeof commandInput === 'string' && commandInput)
       || (typeof fallbackCommand === 'string' ? fallbackCommand : '');
     const rawError = typeof data.error === 'string' ? data.error : '';
-    const exitCode = typeof data.exit_code === 'number' ? data.exit_code : null;
+    // Claude Code puts the status in the first line of error, before output.
+    // Match before normalization replaces the digits, as the tracker does.
+    const header = /^Exit code (\d+)(?:\r?\n|$)/.exec(rawError);
+    const code = header ? Number(header[1]) : data.exit_code;
+    const exitCode = Number.isSafeInteger(code) ? code : null;
 
     // The category is a fixed label, so it reads the raw text in memory. The
     // stored command and error are redacted text, and the pattern key is built
@@ -175,7 +188,7 @@ if (require.main === module) {
 
     // No additionalContext — this hook is accumulation-only, not recovery advice
     process.exit(0);
-  })();
+  })().catch(() => process.exit(0));
 }
 
 module.exports = {
